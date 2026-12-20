@@ -1,6 +1,9 @@
 pub mod shell;
 pub mod tool;
 pub mod vocab;
+pub mod words;
+
+use std::{env, path::PathBuf};
 
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Bounds, Entity, KeyBinding, Result, Task, TitlebarOptions,
@@ -16,6 +19,16 @@ pub fn init(cx: &mut App) {
     gpui_kit::init(cx);
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+}
+
+/// Where the word list and progress live.
+pub fn data_dir() -> PathBuf {
+    match env::var_os("TRANSLAT_ED_DATA_DIR") {
+        Some(dir) if !dir.is_empty() => dir.into(),
+        _ => env::home_dir()
+            .expect("macOS users have a home folder")
+            .join("Library/Application Support/translat-ed"),
+    }
 }
 
 pub fn open_window(

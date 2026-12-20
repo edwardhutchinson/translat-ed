@@ -7,10 +7,14 @@ edition = "2024"
 driver = ["gpui-kit/driver"]
 
 [dependencies]
+anyhow = "1.0.105"
+csv = "1.4.0"
 gpui-kit = "1"
+serde = { version = "1.0.230", features = ["derive"] }
 
 [dev-dependencies]
 gpui-kit = { version = "1", features = ["test-support"] }
+tempfile = "3.27.0"
 
 # GPUI renders on the main thread, which the default test harness doesn't use.
 [[test]]
