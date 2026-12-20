@@ -10,6 +10,8 @@ A personal macOS app for learning German, written in Rust. The first tool is Voc
 - `src/tool.rs`: the list of tools. A new tool is a module plus one line here.
 - `src/shell.rs`: the window, with the sidebar and the selected tool.
 - `src/vocab.rs`: the Vocab tool.
+- `src/words.rs`: loads the word list in rank order (level first, then most common) and applies `data/word-fixes.csv`, our hand-made corrections.
+- `scripts/fetch_words.py`: downloads the list to the data folder, `translat_ed::data_dir()`.
 - `tests/`: headless UI tests and screenshots.
 
 The repo is public. Word list data has mixed licences, so it stays out of git, including in test fixtures. Make up sample words.
