@@ -8,8 +8,11 @@ driver = ["gpui-kit/driver"]
 
 [dependencies]
 anyhow = "1.0.105"
+chrono = "0.4.46"
 csv = "1.4.0"
 gpui-kit = "1"
+rs-fsrs = "1.2.1"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1.0.230", features = ["derive"] }
 
 [dev-dependencies]

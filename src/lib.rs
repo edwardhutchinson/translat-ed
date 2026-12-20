@@ -1,3 +1,4 @@
+pub mod deck;
 pub mod shell;
 pub mod tool;
 pub mod vocab;
