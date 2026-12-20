@@ -13,12 +13,13 @@ Take tickets in dependency order, one at a time. They share one working tree, an
    > Implement ticket #N in /Users/ehutchinson/CODES/translat-ed. First read `.claude/skills/delegate-ticket/BRIEF.md` and follow it. Then run `gh issue view N --comments`.
    > Extra context: …
 
-3. **Review** when it reports back. Trust the diff, not the report:
-   - Read the whole diff against the ticket. Every "Done when" box needs evidence.
+3. **Check it works** when it reports back. Trust what you run, not the report:
    - Run the checks in `CLAUDE.md` yourself.
    - For UI work, open the PNGs and drive the real app.
-4. **Fix** by sending findings to the same subagent, so it keeps its context. Repeat step 3 until nothing is left.
-5. **Close** the ticket: tick its boxes, comment with the commit and anything that differs from the ticket, then close it.
-6. **Learn**: if the subagent lost time on something the next one will also hit, add it to `BRIEF.md`.
+   - Every "Done when" box needs evidence.
+4. **Review the code**: run the `code-review` skill, with the commit before this ticket as the fixed point and the ticket as the spec. It checks standards and spec, so read the diff yourself for bugs: edge cases, data loss, error handling.
+5. **Fix**: send the findings worth fixing to the same subagent in one message, so it keeps its context. Drop nitpicks. Then repeat step 3 and read the new changes. Rerun `code-review` only if the fix was a redesign.
+6. **Close** the ticket: tick its boxes, comment with the commit and anything that differs from the ticket, then close it.
+7. **Learn**: if the subagent lost time on something the next one will also hit, add it to `BRIEF.md`.
 
 Ask the user only about product decisions that the ticket leaves open. Show them PNGs of new screens at the end, without stopping for approval.
