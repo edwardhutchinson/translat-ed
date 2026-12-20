@@ -1,0 +1,377 @@
+mod support;
+
+use chrono::TimeDelta;
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext, MouseButton, TestAppContext, Window, point, px,
+    test::{TestEventExt, TestQueryExt, TestWindowExt},
+};
+use rusqlite::Connection;
+use support::{Clock, WORDS, clock, vocab, words};
+use tempfile::TempDir;
+use translat_ed::{tool::Tool, vocab as vocab_tool};
+
+async fn open(cx: &mut TestAppContext, tool: Tool) -> AnyWindowHandle {
+    cx.update(translat_ed::init);
+    cx.update(|cx| translat_ed::open_window(vec![tool], cx))
+        .await
+        .unwrap()
+        .0
+}
+
+struct Session {
+    dir: TempDir,
+    clock: Clock,
+    window: AnyWindowHandle,
+}
+
+impl Session {
+    async fn start(cx: &mut TestAppContext, csv: &str) -> Self {
+        let (dir, clock) = (tempfile::tempdir().unwrap(), clock());
+        let window = open(cx, vocab(dir.path(), words(csv), &clock)).await;
+        Self { dir, clock, window }
+    }
+
+    fn run(&self, cx: &mut TestAppContext, test: impl FnOnce(&mut Window, &mut App)) {
+        cx.update_window(self.window, |_, window, cx| {
+            window.render_frame(cx);
+            test(window, cx);
+        })
+        .unwrap();
+    }
+
+    fn database(&self) -> Connection {
+        Connection::open(self.dir.path().join("progress.db")).unwrap()
+    }
+
+    /// Every saved review as word and grade, oldest first.
+    fn reviews(&self) -> Vec<(String, i64)> {
+        self.database()
+            .prepare("SELECT word_id, grade FROM reviews ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+}
+
+fn text(window: &Window, id: &'static str) -> String {
+    let field = window.find(id);
+    assert!(field.visible(), "{id} is hidden");
+    field.label().unwrap().to_owned()
+}
+
+fn absent(window: &Window, ids: &[&'static str]) {
+    for id in ids {
+        assert!(window.try_find(*id).is_none(), "{id} is on screen");
+    }
+}
+
+const BACK_ONLY: [&str; 9] = [
+    "article",
+    "translation",
+    "plural",
+    "example",
+    "example-english",
+    "grade-again",
+    "grade-hard",
+    "grade-good",
+    "grade-easy",
+];
+
+#[gpui_kit::test]
+async fn space_flips_the_card_without_a_click_first(cx: &mut TestAppContext) {
+    let session = Session::start(cx, WORDS).await;
+    session.run(cx, |window, cx| {
+        assert_eq!(text(window, "word"), "Hund");
+        absent(window, &BACK_ONLY);
+        for element in window.elements() {
+            let label = element.label().unwrap_or_default().to_lowercase();
+            assert!(
+                !label.split_whitespace().any(|word| word == "der"),
+                "the front gives away the article: {label}"
+            );
+        }
+        let front = window.find("word").bounds();
+
+        window.press("space", cx);
+        assert_eq!(text(window, "article"), "der");
+        assert_eq!(text(window, "word"), "Hund");
+        assert_eq!(text(window, "translation"), "dog");
+        assert_eq!(text(window, "plural"), "Plural: Hunde");
+        assert_eq!(text(window, "example"), "Der Hund schläft unter dem Tisch.");
+        assert_eq!(
+            text(window, "example-english"),
+            "The dog sleeps under the table."
+        );
+        assert_eq!(window.find("word").bounds(), front, "the word moved");
+
+        window.press("space", cx);
+        assert_eq!(text(window, "translation"), "dog");
+    });
+    assert_eq!(session.reviews(), []);
+}
+
+#[gpui_kit::test]
+async fn number_keys_grade_and_show_the_next_card(cx: &mut TestAppContext) {
+    let session = Session::start(cx, WORDS).await;
+    session.run(cx, |window, cx| {
+        for (key, word) in [("1", "Hund"), ("2", "Tür"), ("3", "Mädchen"), ("4", "oft")] {
+            assert_eq!(text(window, "word"), word);
+            window.press("space", cx);
+            window.press(key, cx);
+            absent(window, &BACK_ONLY);
+        }
+        assert_eq!(text(window, "word"), "Milch");
+    });
+    assert_eq!(
+        session.reviews(),
+        [("hund", 1), ("tuer", 2), ("maedchen", 3), ("oft", 4)]
+            .map(|(word, grade)| (word.to_owned(), grade))
+    );
+}
+
+#[gpui_kit::test]
+async fn buttons_do_the_same_and_the_keys_still_work_after(cx: &mut TestAppContext) {
+    let session = Session::start(cx, WORDS).await;
+    session.run(cx, |window, cx| {
+        for button in ["grade-again", "grade-hard", "grade-good", "grade-easy"] {
+            window.click("flip", cx);
+            window.click(button, cx);
+        }
+        assert_eq!(text(window, "word"), "Milch");
+        window.click("retire", cx);
+        assert_eq!(text(window, "word"), "Hund");
+        window.press("space", cx);
+        window.press("3", cx);
+    });
+    assert_eq!(
+        session.reviews().iter().map(|r| r.1).collect::<Vec<_>>(),
+        [1, 2, 3, 4, 3]
+    );
+}
+
+#[gpui_kit::test]
+async fn grades_do_nothing_before_the_flip(cx: &mut TestAppContext) {
+    let session = Session::start(cx, WORDS).await;
+    session.run(cx, |window, cx| {
+        for key in ["1", "2", "3", "4"] {
+            window.press(key, cx);
+        }
+        assert_eq!(text(window, "word"), "Hund");
+        absent(window, &BACK_ONLY);
+    });
+    assert_eq!(session.reviews(), []);
+}
+
+#[gpui_kit::test]
+async fn holding_a_key_acts_once(cx: &mut TestAppContext) {
+    let session = Session::start(cx, WORDS).await;
+    session.run(cx, |window, cx| {
+        let hold = |key, window: &mut Window, cx: &mut App| {
+            window.key_down(key, false, cx);
+            for _ in 0..3 {
+                window.key_down(key, true, cx);
+            }
+            window.key_up(key, cx);
+        };
+        // A key held since before the flip must not count either.
+        window.key_down("space", true, cx);
+        absent(window, &BACK_ONLY);
+
+        hold("space", window, cx);
+        window.key_down("3", true, cx);
+        assert_eq!(text(window, "translation"), "dog");
+        hold("3", window, cx);
+        assert_eq!(text(window, "word"), "Tür");
+        hold("k", window, cx);
+        assert_eq!(text(window, "word"), "Mädchen");
+    });
+    assert_eq!(session.reviews().len(), 1);
+}
+
+#[gpui_kit::test]
+async fn shortcuts_with_modifiers_are_left_alone(cx: &mut TestAppContext) {
+    let session = Session::start(cx, WORDS).await;
+    session.run(cx, |window, cx| {
+        window.press("cmd-k", cx);
+        window.press("cmd-space", cx);
+        assert_eq!(text(window, "word"), "Hund");
+        absent(window, &BACK_ONLY);
+    });
+}
+
+#[gpui_kit::test]
+async fn k_retires_a_word_before_or_after_the_flip(cx: &mut TestAppContext) {
+    let session = Session::start(cx, WORDS).await;
+    session.run(cx, |window, cx| {
+        window.press("k", cx);
+        assert_eq!(text(window, "word"), "Tür");
+        window.press("space", cx);
+        window.press("k", cx);
+        assert_eq!(text(window, "word"), "Mädchen");
+        absent(window, &BACK_ONLY);
+
+        for _ in 0..3 {
+            window.press("k", cx);
+        }
+        assert!(text(window, "all-retired").contains("every word"));
+        absent(window, &["word", "flip", "retire"]);
+        for key in ["space", "1", "k"] {
+            window.press(key, cx);
+        }
+        assert!(window.find("all-retired").visible());
+    });
+    assert_eq!(session.reviews(), []);
+}
+
+#[gpui_kit::test]
+async fn reopening_carries_on(cx: &mut TestAppContext) {
+    let session = Session::start(cx, WORDS).await;
+    session.run(cx, |window, cx| {
+        window.press("k", cx);
+        window.press("space", cx);
+        window.press("1", cx);
+        assert_eq!(text(window, "word"), "Mädchen");
+        window.remove_window();
+    });
+
+    let tool = vocab(session.dir.path(), words(WORDS), &session.clock);
+    let session = Session {
+        window: open(cx, tool).await,
+        ..session
+    };
+    session.run(cx, |window, _| assert_eq!(text(window, "word"), "Mädchen"));
+}
+
+#[gpui_kit::test]
+async fn the_card_stays_while_time_passes(cx: &mut TestAppContext) {
+    let session = Session::start(cx, WORDS).await;
+    session.run(cx, |window, cx| {
+        window.press("space", cx);
+        window.press("1", cx);
+        assert_eq!(text(window, "word"), "Tür");
+        session.clock.set(session.clock.get() + TimeDelta::hours(1));
+        window.press("space", cx);
+        assert_eq!(text(window, "word"), "Tür");
+        window.press("3", cx);
+        assert_eq!(text(window, "word"), "Hund");
+    });
+    assert_eq!(session.reviews()[1], ("tuer".into(), 3));
+}
+
+#[gpui_kit::test]
+async fn missing_fields_leave_no_gaps(cx: &mut TestAppContext) {
+    let session = Session::start(cx, WORDS).await;
+    session.run(cx, |window, cx| {
+        for _ in 0..3 {
+            window.press("k", cx);
+        }
+        for (word, article) in [("oft", None), ("Milch", Some("die"))] {
+            window.press("space", cx);
+            assert_eq!(text(window, "word"), word);
+            assert_eq!(
+                window
+                    .try_find("article")
+                    .map(|a| a.label().unwrap().to_owned()),
+                article.map(str::to_owned)
+            );
+            assert!(window.find("translation").visible());
+            absent(window, &["plural", "example", "example-english"]);
+            window.press("3", cx);
+        }
+    });
+}
+
+#[gpui_kit::test]
+async fn a_failed_save_keeps_the_card_and_says_so(cx: &mut TestAppContext) {
+    let session = Session::start(cx, WORDS).await;
+    let database = session.database();
+    let rename = |from: &str, to: &str| {
+        database
+            .execute_batch(&format!("ALTER TABLE {from} RENAME TO {to}"))
+            .unwrap()
+    };
+    rename("reviews", "reviews_gone");
+    rename("retired", "retired_gone");
+    session.run(cx, |window, cx| {
+        window.press("k", cx);
+        assert!(text(window, "save-error").contains("retired"));
+        assert_eq!(text(window, "word"), "Hund");
+
+        window.press("space", cx);
+        window.press("3", cx);
+        assert!(text(window, "save-error").contains("reviews"));
+        assert_eq!(text(window, "translation"), "dog");
+    });
+
+    rename("reviews_gone", "reviews");
+    session.run(cx, |window, cx| {
+        window.press("3", cx);
+        assert_eq!(text(window, "word"), "Tür");
+        absent(window, &["save-error"]);
+    });
+    assert_eq!(session.reviews(), [("hund".into(), 3)]);
+}
+
+#[gpui_kit::test]
+async fn a_missing_word_list_shows_how_to_fetch_it(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_owned();
+    let tool = vocab_tool::tool_with(move || vocab_tool::open_deck(&path));
+    let window = open(cx, tool).await;
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(text(window, "open-error").contains("python3 scripts/fetch_words.py"));
+        for key in ["space", "1", "k"] {
+            window.press(key, cx);
+        }
+        assert!(window.find("open-error").visible());
+    })
+    .unwrap();
+    assert!(!dir.path().join("progress.db").exists());
+}
+
+#[gpui_kit::test]
+async fn broken_progress_is_shown_and_left_alone(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("progress.db");
+    std::fs::write(&file, "this is not a database, not even slightly").unwrap();
+    let window = open(cx, vocab(dir.path(), words(WORDS), &clock())).await;
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(text(window, "open-error").contains("Can't open progress"));
+    })
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(file).unwrap(),
+        "this is not a database, not even slightly"
+    );
+}
+
+#[gpui_kit::test]
+async fn keys_work_after_clicking_around(cx: &mut TestAppContext) {
+    let session = Session::start(cx, WORDS).await;
+    session.run(cx, |window, cx| {
+        let labelled = window.find_all_by_label("Vocab");
+        let entry = labelled
+            .iter()
+            .map(|element| element.bounds())
+            .min_by(|a, b| a.left().partial_cmp(&b.left()).unwrap())
+            .unwrap();
+        let card = window.find("card").bounds();
+        let below_entry = point(entry.center().x, card.bottom() - px(20.));
+        for (spot, word) in [
+            (entry.center(), "Hund"),
+            (below_entry, "Tür"),
+            (card.center(), "Mädchen"),
+        ] {
+            window.pointer_down(spot, MouseButton::Left, cx);
+            window.pointer_up(spot, MouseButton::Left, cx);
+            assert_eq!(text(window, "word"), word);
+            window.press("space", cx);
+            window.press("3", cx);
+        }
+        assert_eq!(text(window, "word"), "oft");
+    });
+}

@@ -1,34 +1,372 @@
+//! Endless German to English flashcards, graded by the learner.
+use std::path::Path;
+
+use anyhow::Result;
+use chrono::Utc;
 use gpui_kit::{
-    AppContext, Context, IntoElement, Render, Role, TestSupportExt, Window,
-    component::{ActiveTheme, IconName},
+    App, AppContext, Context, FocusHandle, Focusable, Hsla, IntoElement, KeyDownEvent, Render,
+    Role, SharedString, TestSupportExt, Window,
+    component::{
+        ActiveTheme, IconName, Sizable, StyledExt,
+        button::{Button, ButtonVariants},
+        kbd::Kbd,
+    },
     div,
     prelude::*,
+    px, relative, rgb,
 };
 
-use crate::tool::Tool;
+use crate::{
+    data_dir,
+    deck::{Deck, Grade},
+    tool::Tool,
+    words::{self, Gender, Word},
+};
+
+const GRADES: [(Grade, &str, &str, &str); 4] = [
+    (Grade::Again, "1", "grade-again", "Again"),
+    (Grade::Hard, "2", "grade-hard", "Hard"),
+    (Grade::Good, "3", "grade-good", "Good"),
+    (Grade::Easy, "4", "grade-easy", "Easy"),
+];
 
 pub fn tool() -> Tool {
-    Tool {
-        name: "Vocab",
-        icon: IconName::BookOpen,
-        build: |_, cx| cx.new(|_| Vocab).into(),
+    tool_with(|| open_deck(&data_dir()))
+}
+
+/// The Vocab tool with a deck from elsewhere.
+pub fn tool_with(open: impl Fn() -> Result<Deck> + 'static) -> Tool {
+    Tool::new("Vocab", IconName::BookOpen, move |_, cx| {
+        let deck = open();
+        cx.new(|cx| Vocab::new(deck, cx))
+    })
+}
+
+/// Opens the word list and progress saved in the data folder.
+pub fn open_deck(data_dir: &Path) -> Result<Deck> {
+    Deck::open(data_dir, words::load(data_dir)?, Utc::now)
+}
+
+struct Vocab {
+    deck: Result<Deck>,
+    /// Kept until it's graded or retired. `None` once every word is retired.
+    card: Option<Word>,
+    flipped: bool,
+    save_error: Option<SharedString>,
+    focus: FocusHandle,
+}
+
+impl Vocab {
+    fn new(deck: Result<Deck>, cx: &mut Context<Self>) -> Self {
+        Self {
+            card: deck
+                .as_ref()
+                .ok()
+                .and_then(|deck| deck.next_card().cloned()),
+            deck,
+            flipped: false,
+            save_error: None,
+            focus: cx.focus_handle(),
+        }
+    }
+
+    fn flip(&mut self, cx: &mut Context<Self>) {
+        self.flipped = true;
+        cx.notify();
+    }
+
+    fn grade(&mut self, grade: Grade, cx: &mut Context<Self>) {
+        if self.flipped {
+            self.finish_card(|deck, id| deck.grade(id, grade), cx);
+        }
+    }
+
+    fn retire(&mut self, cx: &mut Context<Self>) {
+        self.finish_card(|deck, id| deck.retire(id), cx);
+    }
+
+    /// Moves to the next card, or stays on this one if saving fails.
+    fn finish_card(
+        &mut self,
+        save: impl FnOnce(&mut Deck, &str) -> Result<()>,
+        cx: &mut Context<Self>,
+    ) {
+        let (Ok(deck), Some(card)) = (&mut self.deck, &self.card) else {
+            return;
+        };
+        match save(deck, &card.id) {
+            Ok(()) => {
+                self.card = deck.next_card().cloned();
+                self.flipped = false;
+                self.save_error = None;
+            }
+            Err(error) => {
+                self.save_error = Some(format!("Not saved, please try again. {error:#}").into());
+            }
+        }
+        cx.notify();
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        let key = event.keystroke.key.as_str();
+        let grade = GRADES.iter().find(|(_, grade_key, ..)| *grade_key == key);
+        if grade.is_none() && key != "space" && key != "k" {
+            return;
+        }
+        cx.stop_propagation();
+        if event.is_held {
+            return;
+        }
+        match grade {
+            Some((grade, ..)) => self.grade(*grade, cx),
+            None if key == "space" => self.flip(cx),
+            None => self.retire(cx),
+        }
+    }
+
+    fn render_card(&self, word: &Word, cx: &mut Context<Self>) -> impl IntoElement {
+        let color = match word.gender {
+            Some(gender) if self.flipped => gender_color(gender, cx),
+            _ => cx.theme().foreground,
+        };
+        let article = word.gender.filter(|_| self.flipped).map(Gender::article);
+
+        div()
+            .id("card")
+            .role(Role::Group)
+            .aria_label(if self.flipped {
+                "Card back"
+            } else {
+                "Card front"
+            })
+            .test_support()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .min_h(relative(0.35))
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .justify_end()
+                    .items_center()
+                    .text_color(color)
+                    // The article's line is always there, so the word never moves.
+                    .child(
+                        div()
+                            .h(px(32.))
+                            .text_size(px(22.))
+                            .children(article.map(|article| field("article", article))),
+                    )
+                    .child(
+                        field("word", word.german.clone())
+                            .w_full()
+                            .text_center()
+                            .font_semibold()
+                            .text_size(word_size(&word.german))
+                            .line_height(relative(1.2)),
+                    ),
+            )
+            .when(self.flipped, |card| card.child(render_details(word, cx)))
+    }
+
+    fn render_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let controls = div().flex_none().h(px(36.)).flex().justify_center().gap_3();
+        if !self.flipped {
+            return controls.child(
+                key_button("flip", "Show answer", "Space")
+                    .on_click(cx.listener(|this, _, _, cx| this.flip(cx))),
+            );
+        }
+        controls.children(GRADES.map(|(grade, key, id, label)| {
+            key_button(id, label, key)
+                .on_click(cx.listener(move |this, _, _, cx| this.grade(grade, cx)))
+        }))
     }
 }
 
-struct Vocab;
+impl Focusable for Vocab {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
 
 impl Render for Vocab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
+        let view = div()
             .id("vocab")
             .role(Role::Main)
             .aria_label("Vocab")
             .test_support()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key_down))
             .size_full()
+            .p_6()
             .flex()
-            .items_center()
-            .justify_center()
-            .text_color(cx.theme().muted_foreground)
-            .child("Flashcards will appear here.")
+            .flex_col()
+            .gap_4();
+
+        if let Err(error) = &self.deck {
+            return view.child(message(
+                "open-error",
+                "Can't open your cards",
+                format!("{error:#}\n\nReopen translat-ed to try again."),
+                cx,
+            ));
+        }
+        let Some(word) = &self.card else {
+            return view.child(message(
+                "all-retired",
+                "No words left",
+                "You've marked every word as known.",
+                cx,
+            ));
+        };
+
+        view.child(
+            div().flex_none().flex().justify_end().child(
+                key_button("retire", "I already know this", "K")
+                    .ghost()
+                    .small()
+                    .on_click(cx.listener(|this, _, _, cx| this.retire(cx))),
+            ),
+        )
+        .child(self.render_card(word, cx))
+        .children(self.save_error.clone().map(|error| {
+            field("save-error", error)
+                .role(Role::Alert)
+                .flex_none()
+                .w_full()
+                .text_sm()
+                .text_center()
+                .text_color(cx.theme().red)
+        }))
+        .child(self.render_controls(cx))
+    }
+}
+
+fn render_details(word: &Word, cx: &App) -> impl IntoElement {
+    let muted = cx.theme().muted_foreground;
+    let line = |id, text: &str| field(id, text.to_owned()).w_full().text_center();
+
+    div()
+        .id("details")
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .pt_3()
+        .line_height(relative(1.35))
+        .flex()
+        .flex_col()
+        .items_center()
+        .child(
+            div()
+                .w_full()
+                .max_w(px(560.))
+                .flex()
+                .flex_col()
+                .children(
+                    word.english
+                        .as_deref()
+                        .map(|english| line("translation", english).text_size(px(20.))),
+                )
+                .children(word.plural.as_deref().map(|plural| {
+                    line("plural", &format!("Plural: {plural}"))
+                        .pt_1()
+                        .text_color(muted)
+                }))
+                .children(
+                    word.example
+                        .as_deref()
+                        .map(|example| line("example", example).pt_4()),
+                )
+                .children(word.example_english.as_deref().map(|example| {
+                    line("example-english", example)
+                        .pt_1()
+                        .text_sm()
+                        .text_color(muted)
+                })),
+        )
+}
+
+/// A piece of text that tests and screen readers can find.
+fn field(
+    id: &'static str,
+    text: impl Into<SharedString>,
+) -> impl IntoElement + StatefulInteractiveElement + Styled {
+    let text = text.into();
+    div()
+        .id(id)
+        .role(Role::Label)
+        .aria_label(text.clone())
+        .test_support()
+        .child(text)
+}
+
+fn message(
+    id: &'static str,
+    title: &'static str,
+    body: impl Into<SharedString>,
+    cx: &App,
+) -> impl IntoElement {
+    let body = body.into();
+    div()
+        .id(id)
+        .role(Role::Alert)
+        .aria_label(format!("{title}. {body}"))
+        .test_support()
+        .size_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap_2()
+        .child(div().text_lg().font_semibold().child(title))
+        .child(
+            div()
+                .w_full()
+                .max_w(px(560.))
+                .text_center()
+                .text_color(cx.theme().muted_foreground)
+                .child(body),
+        )
+}
+
+/// Not a Tab stop, because Space would then press the button as well as flip the card.
+fn key_button(id: &'static str, label: &'static str, key: &'static str) -> Button {
+    Button::new(id)
+        .label(label)
+        .child(Kbd::label(key))
+        .tab_stop(false)
+}
+
+/// Shrinks long words so they fit on one line in the smallest window.
+fn word_size(german: &str) -> gpui_kit::Pixels {
+    let longest = german
+        .split_whitespace()
+        .map(|part| part.chars().count())
+        .max();
+    px(match longest.unwrap_or(0) {
+        0..=12 => 48.,
+        13..=18 => 36.,
+        19..=24 => 28.,
+        _ => 22.,
+    })
+}
+
+/// A common convention for learners: der is blue, die is red, das is green.
+fn gender_color(gender: Gender, cx: &App) -> Hsla {
+    match gender {
+        Gender::Der => cx.theme().blue,
+        Gender::Die => cx.theme().red,
+        // The light theme's green is too pale to read on white.
+        Gender::Das if !cx.theme().is_dark() => rgb(0x15803d).into(),
+        Gender::Das => cx.theme().green,
     }
 }

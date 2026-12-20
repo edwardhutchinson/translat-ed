@@ -1,25 +1,49 @@
+mod support;
+
 use gpui_kit::{
-    AppContext, Context, IntoElement, Render, TestAppContext, TestSupportExt, Window,
+    App, AppContext, Context, FocusHandle, Focusable, IntoElement, Render, TestAppContext,
+    TestSupportExt, Window,
     component::IconName,
     div,
     prelude::*,
     test::{TestQueryExt, TestWindowExt},
 };
+use tempfile::TempDir;
 use translat_ed::tool::{self, Tool};
 
-struct Other;
+struct Other(FocusHandle);
+
+impl Focusable for Other {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.0.clone()
+    }
+}
 
 impl Render for Other {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().id("other").test_support().size_full()
+        div()
+            .id("other")
+            .test_support()
+            .track_focus(&self.0)
+            .size_full()
     }
+}
+
+fn sample_vocab(dir: &TempDir) -> Tool {
+    support::vocab(
+        dir.path(),
+        support::words(support::WORDS),
+        &support::clock(),
+    )
 }
 
 #[gpui_kit::test]
 async fn opens_on_vocab(cx: &mut TestAppContext) {
+    assert_eq!(tool::all()[0].name, "Vocab");
+    let dir = tempfile::tempdir().unwrap();
     cx.update(translat_ed::init);
     let (window, shell) = cx
-        .update(|cx| translat_ed::open_window(tool::all(), cx))
+        .update(|cx| translat_ed::open_window(vec![sample_vocab(&dir)], cx))
         .await
         .unwrap();
 
@@ -34,12 +58,11 @@ async fn opens_on_vocab(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn sidebar_switches_tools(cx: &mut TestAppContext) {
     cx.update(translat_ed::init);
-    let mut tools = tool::all();
-    tools.push(Tool {
-        name: "Other",
-        icon: IconName::Star,
-        build: |_, cx| cx.new(|_| Other).into(),
+    let dir = tempfile::tempdir().unwrap();
+    let other = Tool::new("Other", IconName::Star, |_, cx| {
+        cx.new(|cx| Other(cx.focus_handle()))
     });
+    let tools = vec![sample_vocab(&dir), other];
     let (window, shell) = cx
         .update(|cx| translat_ed::open_window(tools, cx))
         .await
@@ -51,6 +74,7 @@ async fn sidebar_switches_tools(cx: &mut TestAppContext) {
         window.drag(entry, entry, cx);
         assert_eq!(shell.read(cx).selected_tool(), "Other");
         assert!(window.find("other").visible());
+        assert_eq!(window.find("other").focused(), Some(true));
         assert!(window.try_find("vocab").is_none());
     })
     .unwrap();

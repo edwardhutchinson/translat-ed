@@ -60,7 +60,7 @@ pub fn load(data_dir: &Path) -> Result<Vec<Word>> {
     let path = data_dir.join("words.csv");
     let file = match File::open(&path) {
         Err(error) if error.kind() == ErrorKind::NotFound => bail!(
-            "No word list at {}. To fetch it, run this in the translat-ed repo: python3 scripts/fetch_words.py",
+            "No word list at {}. To fetch it, run this in the translat-ed repo:\npython3 scripts/fetch_words.py",
             path.display()
         ),
         file => file.with_context(|| format!("Can't open {}", path.display()))?,

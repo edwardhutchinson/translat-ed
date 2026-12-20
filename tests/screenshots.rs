@@ -1,37 +1,121 @@
 //! Renders each screen to `target/screenshots/` with no visible window.
+mod support;
+
 use std::{path::Path, sync::Arc};
 
 use gpui_kit::{
-    HeadlessAppContext,
+    HeadlessAppContext, Pixels, Size, Window,
     assets::Assets,
     component::{Theme, ThemeMode},
-    platform,
-    test::TestWindowExt,
+    platform, px, size,
+    test::{TestQueryExt, TestWindowExt},
 };
-use translat_ed::tool;
+use support::{clock, vocab, words};
+use translat_ed::{
+    tool::Tool,
+    vocab::{open_deck, tool_with},
+};
+
+const HEADER: &str = "id,word,article,plural,english,example_de,example_en,rank\n";
+
+const DER: &str =
+    "a,Hund,der,Hunde,dog,Der Hund schläft unter dem Tisch.,The dog sleeps under the table.,1";
+const DIE: &str = "a,Tür,die,Türen,door,Bitte mach die Tür zu.,Please close the door.,1";
+const DAS: &str =
+    "a,Mädchen,das,Mädchen,girl,Das Mädchen liest ein Buch.,The girl is reading a book.,1";
+const LONG: &str = "a,Überraschungsgeburtstagsfeier,die,Überraschungsgeburtstagsfeiern,\
+    \"surprise birthday party, a party that nobody tells the guest of honour about\",\
+    \"Für meine Großmutter haben wir am Wochenende heimlich eine große Feier mit allen Nachbarn und Freunden vorbereitet.\",\
+    \"At the weekend we secretly prepared a big party for my grandmother with all of the neighbours and friends.\",1";
+const NO_EXTRAS: &str = "a,oft,,,often,,,1";
+const NO_ARTICLE: &str = "a,Österreich,,,Austria,Österreich ist schön.,Austria is beautiful.,1";
+
+const DEFAULT: (f32, f32) = (960., 640.);
+const SMALLEST: (f32, f32) = (640., 480.);
+
+/// A name, a word, the keys to press and the window size.
+type Shot = (
+    &'static str,
+    &'static str,
+    &'static [&'static str],
+    (f32, f32),
+);
+
+const CARDS: [Shot; 11] = [
+    ("der-front", DER, &[], DEFAULT),
+    ("der-back", DER, &["space"], DEFAULT),
+    ("die-back", DIE, &["space"], DEFAULT),
+    ("das-front", DAS, &[], DEFAULT),
+    ("das-back", DAS, &["space"], DEFAULT),
+    ("long-front", LONG, &[], SMALLEST),
+    ("long-back", LONG, &["space"], SMALLEST),
+    ("long-back-large", LONG, &["space"], DEFAULT),
+    ("no-extras-back", NO_EXTRAS, &["space"], DEFAULT),
+    ("no-article-back", NO_ARTICLE, &["space"], DEFAULT),
+    ("all-retired", DER, &["k"], DEFAULT),
+];
 
 fn main() {
+    for (name, word, keys, window_size) in CARDS {
+        let dir = tempfile::tempdir().unwrap();
+        let words = words(&format!("{HEADER}{word}\n"));
+        let tool = vocab(dir.path(), words, &clock());
+        screenshot(name, tool, window_size, || {}, keys);
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let tool = vocab(dir.path(), words(&format!("{HEADER}{DER}\n")), &clock());
+    let database = dir.path().join("progress.db");
+    let break_saving = || {
+        rusqlite::Connection::open(&database)
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER IF NOT EXISTS full BEFORE INSERT ON reviews
+                 BEGIN SELECT RAISE(ABORT, 'disk is full'); END",
+            )
+            .unwrap()
+    };
+    screenshot("save-error", tool, SMALLEST, break_saving, &["space", "3"]);
+
+    let missing = tempfile::tempdir().unwrap().path().join("translat-ed");
+    let tool = tool_with(move || open_deck(&missing));
+    screenshot("no-word-list", tool, SMALLEST, || {}, &[]);
+}
+
+fn screenshot(
+    name: &str,
+    tool: Tool,
+    (width, height): (f32, f32),
+    before_keys: impl Fn(),
+    keys: &[&str],
+) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/screenshots");
     std::fs::create_dir_all(&dir).unwrap();
 
-    let mut images = Vec::new();
-    for (name, mode) in [
-        ("vocab-light", ThemeMode::Light),
-        ("vocab-dark", ThemeMode::Dark),
-    ] {
+    let images = [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)].map(|(suffix, mode)| {
         let mut cx = HeadlessAppContext::with_platform(
             platform::current_platform(true).text_system(),
             Arc::new(Assets),
             platform::current_headless_renderer,
         );
         cx.update(translat_ed::init);
-        let opening = cx.update(|cx| translat_ed::open_window(tool::all(), cx));
+        let opening = cx.update(|cx| translat_ed::open_window(vec![tool.clone()], cx));
         cx.run_until_parked();
         let window = cx.update(|cx| cx.windows()[0]);
         drop(opening);
         cx.update(|cx| Theme::change(mode, None, cx));
-        cx.update_window(window, |_, window, cx| window.render_frame(cx))
-            .unwrap();
+        before_keys();
+        let window_size = size(px(width), px(height));
+        cx.update_window(window, |_, window, cx| {
+            window.resize(window_size);
+            window.bounds_changed(cx);
+            window.render_frame(cx);
+            for key in keys {
+                window.press(key, cx);
+            }
+            check_everything_fits(name, window, window_size);
+        })
+        .unwrap();
 
         let image = cx.capture_screenshot(window).unwrap();
         let first = image.get_pixel(0, 0);
@@ -39,10 +123,26 @@ fn main() {
             image.pixels().any(|pixel| pixel != first),
             "{name} is blank"
         );
-        let path = dir.join(format!("{name}.png"));
+        let path = dir.join(format!("{name}-{suffix}.png"));
         image.save(&path).unwrap();
         println!("{}", path.display());
-        images.push(image);
+        image
+    });
+    assert!(images[0] != images[1], "{name} looks the same in the dark");
+}
+
+fn check_everything_fits(name: &str, window: &Window, window_size: Size<Pixels>) {
+    assert_eq!(window.viewport_size(), window_size);
+    let card = window.try_find("card").map(|card| card.bounds());
+    for element in window.elements() {
+        let (bounds, label) = (element.bounds(), element.label().unwrap_or_default());
+        let in_card = element.path().iter().any(|id| *id == "card".into());
+        let bottom = card
+            .filter(|_| in_card)
+            .map_or(window_size.height, |card| card.bottom());
+        assert!(
+            bounds.right() <= window_size.width && bounds.bottom() <= bottom,
+            "{name}: {label:?} doesn't fit, {bounds:?}"
+        );
     }
-    assert!(images[0] != images[1], "light and dark look the same");
 }
