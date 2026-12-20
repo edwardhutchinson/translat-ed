@@ -1,5 +1,5 @@
 //! How well a word is remembered. The only code that uses the FSRS crate.
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use rs_fsrs::{FSRS, Parameters, Rating, State};
 
 use super::Grade;
@@ -70,6 +70,11 @@ impl Memory {
                 State::Relearning => Phase::Relearning,
             },
         }
+    }
+
+    /// From the last review to the due date it set.
+    pub fn review_gap(&self) -> TimeDelta {
+        self.due - self.last_review
     }
 
     /// Whether the card is due again within minutes, not days.

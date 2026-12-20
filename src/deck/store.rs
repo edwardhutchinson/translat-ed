@@ -1,8 +1,5 @@
 //! Progress saved in SQLite. Times are Unix milliseconds.
-use std::{
-    collections::{HashMap, HashSet},
-    path::Path,
-};
+use std::{collections::HashMap, path::Path};
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
@@ -12,14 +9,16 @@ use rusqlite::{
 };
 
 use super::{
-    Card, Grade,
+    Card, Direction, Grade, Progress,
     memory::{Memory, Phase},
 };
 
-const SCHEMA_VERSION: i64 = 1;
+/// Each one takes the database to the next version. Saved progress depends on them, so add new
+/// ones and never change the old.
+const MIGRATIONS: [&str; 2] = [VERSION_1, VERSION_2];
 
-/// The `_before` columns are empty for a new word's first review.
-const SCHEMA: &str = "
+/// The `_before` columns are empty for a card's first review.
+const VERSION_1: &str = "
 CREATE TABLE cards (
     word_id TEXT PRIMARY KEY,
     due INTEGER NOT NULL,
@@ -51,6 +50,49 @@ CREATE TABLE retired (
 ) STRICT;
 ";
 
+/// Adds the English to German direction. Earlier progress is all German to English, which is 1.
+/// Words that ever had 7 days (604800000 ms) between reviews start unlocked.
+const VERSION_2: &str = "
+ALTER TABLE reviews ADD COLUMN direction INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE cards RENAME TO old_cards;
+CREATE TABLE cards (
+    word_id TEXT NOT NULL,
+    direction INTEGER NOT NULL,
+    due INTEGER NOT NULL,
+    last_review INTEGER NOT NULL,
+    stability REAL NOT NULL,
+    difficulty REAL NOT NULL,
+    reps INTEGER NOT NULL,
+    lapses INTEGER NOT NULL,
+    phase INTEGER NOT NULL,
+    shaky INTEGER NOT NULL,
+    PRIMARY KEY (word_id, direction)
+) STRICT;
+INSERT INTO cards
+    SELECT word_id, 1, due, last_review, stability, difficulty, reps, lapses, phase, shaky
+    FROM old_cards;
+DROP TABLE old_cards;
+CREATE TABLE unlocked (
+    word_id TEXT PRIMARY KEY
+) STRICT;
+INSERT INTO unlocked
+    SELECT word_id FROM cards WHERE due - last_review >= 604800000
+    UNION
+    SELECT word_id FROM reviews WHERE due_before - last_review_before >= 604800000;
+";
+
+/// A grade to save.
+pub struct Review<'a> {
+    pub word_id: &'a str,
+    pub direction: Direction,
+    pub grade: Grade,
+    pub now: DateTime<Utc>,
+    pub before: Option<&'a Card>,
+    pub after: &'a Card,
+    /// The word's English to German card may be shown from now on.
+    pub unlocks: bool,
+}
+
 pub struct Store(Connection);
 
 impl Store {
@@ -61,78 +103,87 @@ impl Store {
     fn connect(path: &Path) -> Result<Self> {
         let mut connection = Connection::open(path)?;
         let transaction = connection.transaction()?;
-        match transaction.pragma_query_value(None, "user_version", |row| row.get(0))? {
-            0 => {
-                transaction.execute_batch(SCHEMA)?;
-                transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        let version: i64 =
+            transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        let newest = MIGRATIONS.len() as i64;
+        if !(0..=newest).contains(&version) {
+            bail!("It has version {version}, but this app needs {newest}");
+        }
+        if version < newest {
+            for migration in &MIGRATIONS[version as usize..] {
+                transaction.execute_batch(migration)?;
             }
-            SCHEMA_VERSION => {}
-            version => bail!("It has version {version}, but this app needs {SCHEMA_VERSION}"),
+            transaction.pragma_update(None, "user_version", newest)?;
         }
         transaction.commit()?;
         Ok(Self(connection))
     }
 
-    pub fn cards(&self) -> Result<HashMap<String, Card>> {
+    pub fn progress(&self) -> Result<HashMap<String, Progress>> {
+        let mut words = HashMap::<String, Progress>::new();
+
         let mut query = self.0.prepare(
-            "SELECT word_id, due, last_review, stability, difficulty, reps, lapses, phase, shaky
+            "SELECT word_id, direction, due, last_review, stability, difficulty, reps, lapses,
+                    phase, shaky
              FROM cards",
         )?;
-        let cards = query.query_map([], |row| {
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
             let card = Card {
                 memory: Memory {
-                    due: time(row, 1)?,
-                    last_review: time(row, 2)?,
-                    stability: row.get(3)?,
-                    difficulty: row.get(4)?,
-                    reps: row.get(5)?,
-                    lapses: row.get(6)?,
-                    phase: row.get(7)?,
+                    due: time(row, 2)?,
+                    last_review: time(row, 3)?,
+                    stability: row.get(4)?,
+                    difficulty: row.get(5)?,
+                    reps: row.get(6)?,
+                    lapses: row.get(7)?,
+                    phase: row.get(8)?,
                 },
-                shaky: row.get(8)?,
+                shaky: row.get(9)?,
             };
-            Ok((row.get(0)?, card))
-        })?;
-        Ok(cards.collect::<Result<_, _>>()?)
+            *words.entry(row.get(0)?).or_default().card(row.get(1)?) = Some(card);
+        }
+        for id in self.word_ids("SELECT word_id FROM unlocked")? {
+            words.entry(id).or_default().unlocked = true;
+        }
+        for id in self.word_ids("SELECT word_id FROM retired")? {
+            words.entry(id).or_default().retired = true;
+        }
+        Ok(words)
     }
 
-    pub fn retired(&self) -> Result<HashSet<String>> {
-        let mut query = self.0.prepare("SELECT word_id FROM retired")?;
+    fn word_ids(&self, query: &str) -> Result<Vec<String>> {
+        let mut query = self.0.prepare(query)?;
         let ids = query.query_map([], |row| row.get(0))?;
         Ok(ids.collect::<Result<_, _>>()?)
     }
 
-    pub fn last_graded(&self) -> Result<Option<String>> {
+    pub fn last_graded(&self) -> Result<Option<(String, Direction)>> {
         Ok(self
             .0
             .query_row(
-                "SELECT word_id FROM reviews ORDER BY id DESC LIMIT 1",
+                "SELECT word_id, direction FROM reviews ORDER BY id DESC LIMIT 1",
                 [],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?)
     }
 
-    /// Saves the card and the review together, or neither.
-    pub fn save_grade(
-        &mut self,
-        word_id: &str,
-        grade: Grade,
-        now: DateTime<Utc>,
-        before: Option<&Card>,
-        after: &Card,
-    ) -> Result<()> {
+    /// Saves the card, the review and any unlock together, or none of them.
+    pub fn save_grade(&mut self, review: &Review) -> Result<()> {
         let transaction = self.0.transaction()?;
-        let memory = before.map(|card| &card.memory);
+        let memory = review.before.map(|card| &card.memory);
         transaction.execute(
             "INSERT INTO reviews (
-                word_id, reviewed_at, grade, due_before, last_review_before, stability_before,
-                difficulty_before, reps_before, lapses_before, phase_before, shaky_before
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                word_id, direction, reviewed_at, grade, due_before, last_review_before,
+                stability_before, difficulty_before, reps_before, lapses_before, phase_before,
+                shaky_before
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
-                word_id,
-                now.timestamp_millis(),
-                grade,
+                review.word_id,
+                review.direction,
+                review.now.timestamp_millis(),
+                review.grade,
                 memory.map(|memory| memory.due.timestamp_millis()),
                 memory.map(|memory| memory.last_review.timestamp_millis()),
                 memory.map(|memory| memory.stability),
@@ -140,15 +191,18 @@ impl Store {
                 memory.map(|memory| memory.reps),
                 memory.map(|memory| memory.lapses),
                 memory.map(|memory| memory.phase),
-                before.map(|card| card.shaky),
+                review.before.map(|card| card.shaky),
             ],
         )?;
+        let after = review.after;
         transaction.execute(
             "INSERT OR REPLACE INTO cards (
-                word_id, due, last_review, stability, difficulty, reps, lapses, phase, shaky
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                word_id, direction, due, last_review, stability, difficulty, reps, lapses, phase,
+                shaky
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
-                word_id,
+                review.word_id,
+                review.direction,
                 after.memory.due.timestamp_millis(),
                 after.memory.last_review.timestamp_millis(),
                 after.memory.stability,
@@ -159,6 +213,12 @@ impl Store {
                 after.shaky,
             ],
         )?;
+        if review.unlocks {
+            transaction.execute(
+                "INSERT OR IGNORE INTO unlocked (word_id) VALUES (?1)",
+                [review.word_id],
+            )?;
+        }
         transaction.commit()?;
         Ok(())
     }
@@ -175,6 +235,22 @@ impl Store {
 impl ToSql for Grade {
     fn to_sql(&self, slot: Assign) -> rusqlite::Result<()> {
         slot.assign_int(*self as i64)
+    }
+}
+
+impl ToSql for Direction {
+    fn to_sql(&self, slot: Assign) -> rusqlite::Result<()> {
+        slot.assign_int(*self as i64)
+    }
+}
+
+impl FromSql for Direction {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        let number = value.as_i64()?;
+        [Direction::GermanToEnglish, Direction::EnglishToGerman]
+            .into_iter()
+            .find(|direction| *direction as i64 == number)
+            .ok_or(FromSqlError::OutOfRange(number))
     }
 }
 

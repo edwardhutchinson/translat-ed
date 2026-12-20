@@ -550,3 +550,112 @@ async fn a_list_with_no_usable_words_shows_how_to_fetch_it(cx: &mut TestAppConte
         .unwrap();
     }
 }
+
+const NOW: &str = "\
+id,word,article,plural,english,example_de,example_en,rank
+jetzt,jetzt,,,now,Ich gehe jetzt.,I'm going now.,1
+nun,nun,,,now,,,2
+nunmehr,nunmehr,,,Now,,,3
+";
+
+fn labels(window: &Window) -> String {
+    window
+        .elements()
+        .iter()
+        .filter_map(|element| element.label().map(str::to_lowercase))
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+#[gpui_kit::test]
+async fn seven_days_later_the_word_is_asked_from_english(cx: &mut TestAppContext) {
+    let session = Session::start(cx, &WORDS.lines().take(2).collect::<Vec<_>>().join("\n")).await;
+    session.run(cx, |window, cx| {
+        assert_eq!(text(window, "direction"), "Say it in English");
+        for _ in 0..2 {
+            assert_eq!(text(window, "word"), "Hund");
+            window.press("space", cx);
+            window.press("3", cx);
+        }
+        absent(window, &["prompt"]);
+        session.clock.set(session.clock.get() + TimeDelta::days(7));
+        window.press("space", cx);
+        window.press("3", cx);
+        assert_eq!(text(window, "prompt"), "dog");
+        assert_eq!(text(window, "direction"), "Say it in German");
+        absent(window, &BACK_ONLY);
+        absent(window, &["word", "same-english"]);
+        let front = labels(window);
+        for giveaway in ["hund", "der", "schläft"] {
+            assert!(
+                !front.split([' ', '|', '.']).any(|word| word == giveaway),
+                "the front gives away {giveaway}: {front}"
+            );
+        }
+
+        window.press("space", cx);
+        assert_eq!(text(window, "direction"), "Say it in German");
+        assert_eq!(text(window, "article"), "der");
+        assert_eq!(text(window, "word"), "Hund");
+        assert_eq!(text(window, "translation"), "dog");
+        assert_eq!(text(window, "plural"), "Plural: Hunde");
+        assert_eq!(text(window, "example"), "Der Hund schläft unter dem Tisch.");
+        absent(window, &["prompt"]);
+        window.press("4", cx);
+        assert_eq!(text(window, "word"), "Hund");
+        assert_eq!(text(window, "direction"), "Say it in English");
+    });
+    let directions: Vec<i64> = session
+        .database()
+        .prepare("SELECT direction FROM reviews ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(directions, [1, 1, 1, 2]);
+}
+
+#[gpui_kit::test]
+async fn a_shared_english_says_which_word_is_wanted(cx: &mut TestAppContext) {
+    let session = Session::start(cx, NOW).await;
+    session.run(cx, |window, cx| {
+        assert_eq!(text(window, "word"), "jetzt");
+        absent(window, &["same-english"]);
+        window.press("space", cx);
+        window.press("4", cx);
+        remove(window, cx);
+        remove(window, cx);
+        assert_eq!(text(window, "prompt"), "now");
+        assert_eq!(text(window, "same-english"), "Not: nun, nunmehr");
+
+        window.press("space", cx);
+        assert_eq!(text(window, "word"), "jetzt");
+        absent(window, &["same-english"]);
+    });
+}
+
+#[gpui_kit::test]
+async fn removing_from_english_removes_both_directions(cx: &mut TestAppContext) {
+    let session = Session::start(cx, NOW).await;
+    session.run(cx, |window, cx| {
+        window.press("space", cx);
+        window.press("4", cx);
+        window.press("space", cx);
+        window.press("4", cx);
+        assert_eq!(text(window, "prompt"), "now");
+        assert_eq!(text(window, "same-english"), "Not: nun, nunmehr");
+        window.press("k", cx);
+        assert_eq!(text(window, "confirm"), "Remove this word for good?");
+        window.press("enter", cx);
+        assert_eq!(text(window, "word"), "nunmehr");
+        window.press("space", cx);
+        window.press("3", cx);
+        assert_eq!(text(window, "prompt"), "now");
+        window.press("space", cx);
+        assert_eq!(text(window, "word"), "nun");
+        window.press("3", cx);
+        assert_eq!(text(window, "word"), "nunmehr");
+    });
+    assert_eq!(session.retired(), 1);
+}

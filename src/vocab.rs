@@ -1,4 +1,6 @@
-//! Endless German to English flashcards, graded by the learner.
+//! Endless flashcards in both directions, graded by the learner.
+pub mod study;
+
 use std::path::Path;
 
 use anyhow::{Error, Result};
@@ -19,10 +21,11 @@ use gpui_kit::{
 
 use crate::{
     data_dir,
-    deck::{Deck, Grade},
+    deck::{Deck, Direction, Flashcard, Grade},
     tool::{Tool, ToolView},
     words::{self, FETCH_COMMAND, Gender, Word},
 };
+use study::Study;
 
 struct GradeButton {
     grade: Grade,
@@ -76,97 +79,41 @@ pub fn open_deck(data_dir: &Path) -> Result<Deck> {
 }
 
 struct Vocab {
-    deck: Result<Deck>,
-    /// Kept until it's graded or retired. `None` once every word is retired.
-    card: Option<Word>,
-    flipped: bool,
-    /// Waiting for a yes or no to removing the word for good.
-    confirming: bool,
-    save_error: Option<SharedString>,
+    study: Result<Study>,
     focus: FocusHandle,
 }
 
 impl Vocab {
     fn new(deck: Result<Deck>, cx: &mut Context<Self>) -> Self {
         Self {
-            card: deck
-                .as_ref()
-                .ok()
-                .and_then(|deck| deck.next_card().cloned()),
-            deck,
-            flipped: false,
-            confirming: false,
-            save_error: None,
+            study: deck.map(Study::new),
             focus: cx.focus_handle(),
         }
     }
 
-    fn flip(&mut self, cx: &mut Context<Self>) {
-        self.flipped = true;
-        cx.notify();
-    }
-
-    fn grade(&mut self, grade: Grade, cx: &mut Context<Self>) {
-        if self.flipped {
-            self.finish_card(|deck, id| deck.grade(id, grade), cx);
+    /// Changes the study, then redraws.
+    fn act(&mut self, act: impl FnOnce(&mut Study), cx: &mut Context<Self>) {
+        if let Ok(study) = &mut self.study {
+            act(study);
+            cx.notify();
         }
     }
 
-    fn ask_to_retire(&mut self, cx: &mut Context<Self>) {
-        self.confirming = true;
-        self.save_error = None;
-        cx.notify();
-    }
-
-    fn cancel_retire(&mut self, cx: &mut Context<Self>) {
-        self.confirming = false;
-        self.save_error = None;
-        cx.notify();
-    }
-
-    fn retire(&mut self, cx: &mut Context<Self>) {
-        self.finish_card(|deck, id| deck.retire(id), cx);
-    }
-
-    /// Moves to the next card, or stays on this one if saving fails.
-    fn finish_card(
-        &mut self,
-        save: impl FnOnce(&mut Deck, &str) -> Result<()>,
-        cx: &mut Context<Self>,
-    ) {
-        let (Ok(deck), Some(card)) = (&mut self.deck, &self.card) else {
-            return;
-        };
-        match save(deck, &card.id) {
-            Ok(()) => {
-                self.card = deck.next_card().cloned();
-                self.flipped = false;
-                self.confirming = false;
-                self.save_error = None;
-            }
-            Err(error) => {
-                self.save_error =
-                    Some(format!("Not saved, please try again. ({})", explain(&error)).into());
-            }
-        }
-        cx.notify();
-    }
-
-    fn render_card(&self, word: &Word, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_card(&self, card: &Flashcard, flipped: bool, cx: &App) -> impl IntoElement {
+        let word = &card.word;
         let color = match word.gender {
-            Some(gender) if self.flipped => gender_color(gender, cx),
+            Some(gender) if flipped => gender_color(gender, cx),
             _ => cx.theme().foreground,
         };
-        let article = word.gender.filter(|_| self.flipped).map(Gender::article);
+        let article = word.gender.filter(|_| flipped).map(Gender::article);
+        let shows_english = !flipped && card.direction == Direction::EnglishToGerman;
+        let top_text = top_text(card, flipped);
+        let size = word_size(&top_text);
 
         div()
             .id("card")
             .role(Role::Group)
-            .aria_label(if self.flipped {
-                "Card back"
-            } else {
-                "Card front"
-            })
+            .aria_label(if flipped { "Card back" } else { "Card front" })
             .test_support()
             .flex_1()
             .min_h_0()
@@ -181,27 +128,45 @@ impl Vocab {
                     .flex_col()
                     .justify_end()
                     .items_center()
-                    .text_color(color)
+                    .child(
+                        field("direction", direction_label(card.direction))
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground),
+                    )
                     // The article's line is always there, so the word never moves.
                     .child(
                         div()
                             .h(px(32.))
                             .text_size(px(22.))
+                            .text_color(color)
                             .children(article.map(|article| field("article", article))),
                     )
                     .child(
-                        field("word", word.german.clone())
+                        field(if shows_english { "prompt" } else { "word" }, top_text)
                             .w_full()
                             .text_center()
                             .font_semibold()
-                            .text_size(word_size(&word.german))
+                            .text_color(color)
+                            .text_size(size)
                             .line_height(relative(1.2)),
                     ),
             )
-            .when(self.flipped, |card| card.child(render_details(word, cx)))
+            .when(flipped, |card| card.child(render_details(word, cx)))
+            .when(shows_english && !card.same_english.is_empty(), |this| {
+                this.child(
+                    field(
+                        "same-english",
+                        format!("Not: {}", card.same_english.join(", ")),
+                    )
+                    .w_full()
+                    .pt_3()
+                    .text_center()
+                    .text_color(cx.theme().muted_foreground),
+                )
+            })
     }
 
-    fn render_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_controls(&self, study: &Study, cx: &mut Context<Self>) -> impl IntoElement {
         let controls = div()
             .flex_none()
             .h(px(36.))
@@ -209,43 +174,46 @@ impl Vocab {
             .items_center()
             .justify_center()
             .gap_2();
-        if self.confirming {
+        if study.confirming() {
             return controls
                 .child(field("confirm", "Remove this word for good?").text_sm())
                 .child(
                     key_button("confirm-remove", "Remove", "Enter")
                         .danger()
-                        .on_click(on_first_click(Self::retire, cx)),
+                        .on_click(on_first_click(Study::retire, cx)),
                 )
                 .child(
                     key_button("confirm-cancel", "Cancel", "Esc")
-                        .on_click(on_first_click(Self::cancel_retire, cx)),
+                        .on_click(on_first_click(Study::cancel_retire, cx)),
                 );
         }
-        if !self.flipped {
+        if !study.flipped() {
             return controls.child(
-                key_button("flip", "Show answer", "Space").on_click(on_first_click(Self::flip, cx)),
+                key_button("flip", "Show answer", "Space")
+                    .on_click(on_first_click(Study::flip, cx)),
             );
         }
         controls.children(GRADES.map(|button| {
-            key_button(button.id, button.label, button.key).on_click(on_first_click(
-                move |this, cx| this.grade(button.grade, cx),
-                cx,
-            ))
+            key_button(button.id, button.label, button.key)
+                .on_click(on_first_click(move |study| study.grade(button.grade), cx))
         }))
     }
 }
 
 impl ToolView for Vocab {
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.card.is_none() || event.keystroke.modifiers.modified() {
+        let Ok(study) = &self.study else {
+            return;
+        };
+        if study.card().is_none() || event.keystroke.modifiers.modified() {
             return;
         }
+        let confirming = study.confirming();
         let key = event.keystroke.key.as_str();
         let grade = GRADES.iter().find(|button| button.key == key);
         let is_card_key = grade.is_some()
             || matches!(key, "space" | "k")
-            || self.confirming && matches!(key, "enter" | "escape");
+            || confirming && matches!(key, "enter" | "escape");
         if !is_card_key {
             return;
         }
@@ -255,14 +223,17 @@ impl ToolView for Vocab {
         }
         // Otherwise the next Space or Enter would go to the sidebar.
         window.focus(&self.focus, cx);
-        match (key, grade) {
-            ("enter", _) => self.retire(cx),
-            ("escape", _) => self.cancel_retire(cx),
-            _ if self.confirming => {}
-            ("space", _) => self.flip(cx),
-            (_, Some(button)) => self.grade(button.grade, cx),
-            _ => self.ask_to_retire(cx),
-        }
+        self.act(
+            |study| match (key, grade) {
+                ("enter", _) => study.retire(),
+                ("escape", _) => study.cancel_retire(),
+                _ if confirming => {}
+                ("space", _) => study.flip(),
+                (_, Some(button)) => study.grade(button.grade),
+                _ => study.ask_to_retire(),
+            },
+            cx,
+        );
     }
 }
 
@@ -286,15 +257,18 @@ impl Render for Vocab {
             .flex_col()
             .gap_4();
 
-        if let Err(error) = &self.deck {
-            return view.child(message(
-                "open-error",
-                "Can't open your cards",
-                format!("{}\n\nReopen translat-ed to try again.", explain(error)),
-                cx,
-            ));
-        }
-        let Some(word) = &self.card else {
+        let study = match &self.study {
+            Ok(study) => study,
+            Err(error) => {
+                return view.child(message(
+                    "open-error",
+                    "Can't open your cards",
+                    format!("{}\n\nReopen translat-ed to try again.", explain(error)),
+                    cx,
+                ));
+            }
+        };
+        let Some(card) = study.card() else {
             return view.child(message(
                 "all-retired",
                 "No words left",
@@ -308,21 +282,24 @@ impl Render for Vocab {
                 key_button("retire", "I already know this", "K")
                     .ghost()
                     .small()
-                    .disabled(self.confirming)
-                    .on_click(on_first_click(Self::ask_to_retire, cx)),
+                    .disabled(study.confirming())
+                    .on_click(on_first_click(Study::ask_to_retire, cx)),
             ),
         )
-        .child(self.render_card(word, cx))
-        .children(self.save_error.clone().map(|error| {
-            field("save-error", error)
-                .role(Role::Alert)
-                .flex_none()
-                .w_full()
-                .text_sm()
-                .text_center()
-                .text_color(cx.theme().red)
+        .child(self.render_card(card, study.flipped(), cx))
+        .children(study.save_error().map(|error| {
+            field(
+                "save-error",
+                format!("Not saved, please try again. ({})", explain(error)),
+            )
+            .role(Role::Alert)
+            .flex_none()
+            .w_full()
+            .text_sm()
+            .text_center()
+            .text_color(cx.theme().red)
         }))
-        .child(self.render_controls(cx))
+        .child(self.render_controls(study, cx))
     }
 }
 
@@ -422,12 +399,12 @@ fn message(
 
 /// Ignores the rest of a double-click, which may land on a button that has just appeared.
 fn on_first_click(
-    act: impl Fn(&mut Vocab, &mut Context<Vocab>) + 'static,
+    act: impl Fn(&mut Study) + 'static,
     cx: &mut Context<Vocab>,
 ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
     cx.listener(move |this, event: &ClickEvent, _, cx| {
         if event.click_count() == 1 {
-            act(this, cx);
+            this.act(&act, cx);
         }
     })
 }
@@ -453,18 +430,42 @@ fn key_button(id: &'static str, label: &'static str, key: &'static str) -> Butto
         .tab_stop(false)
 }
 
-/// Shrinks long words so they fit on one line in the smallest window.
-fn word_size(german: &str) -> gpui_kit::Pixels {
-    let longest = german
+/// In text, not colour, so it's clear without the gender colours.
+fn direction_label(direction: Direction) -> &'static str {
+    match direction {
+        Direction::GermanToEnglish => "Say it in English",
+        Direction::EnglishToGerman => "Say it in German",
+    }
+}
+
+/// The big text at the top of the card.
+fn top_text(card: &Flashcard, flipped: bool) -> SharedString {
+    match (card.direction, &card.word.english) {
+        (Direction::EnglishToGerman, Some(english)) if !flipped => english.clone().into(),
+        _ => card.word.german.clone().into(),
+    }
+}
+
+/// Shrinks long words so each fits on one line in the smallest window, and long phrases so
+/// they take two or three lines at most.
+fn word_size(text: &str) -> gpui_kit::Pixels {
+    let longest = text
         .split_whitespace()
         .map(|part| part.chars().count())
-        .max();
-    px(match longest.unwrap_or(0) {
+        .max()
+        .unwrap_or(0);
+    let size: f32 = match longest {
         0..=12 => 48.,
         13..=18 => 36.,
         19..=24 => 28.,
         _ => 22.,
-    })
+    };
+    let total = text.chars().count();
+    px(size.min(match total {
+        0..=24 => 48.,
+        25..=40 => 28.,
+        _ => 22.,
+    }))
 }
 
 /// A common convention for learners: der is blue, die is red, das is green.

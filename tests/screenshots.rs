@@ -30,6 +30,28 @@ const LONG: &str = "a,Überraschungsgeburtstagsfeier,die,Überraschungsgeburtsta
 const NO_EXTRAS: &str = "a,oft,,,often,,,1";
 const NO_ARTICLE: &str = "a,Österreich,,,Austria,Österreich ist schön.,Austria is beautiful.,1";
 
+const NOW: &str = "a,jetzt,,,now,Ich gehe jetzt.,I'm going now.,1
+b,nun,,,now,,,2
+c,nunmehr,,,now,,,3";
+/// A big group of words with the same English, made up, and a long English phrase.
+const CROWD: &str = "a,Verwaltungsangestellte,die,Verwaltungsangestellten,\
+    \"to give sb the task of doing sth, hire a firm\",,,1
+b,beauftragen,,,\"to give sb the task of doing sth, hire a firm\",,,2
+c,Auftragsvergabe,,,\"to give sb the task of doing sth, hire a firm\",,,3
+d,anheuern,,,\"to give sb the task of doing sth, hire a firm\",,,4
+e,verpflichten,,,\"to give sb the task of doing sth, hire a firm\",,,5
+f,Beschäftigungsverhältnis,,,\"to give sb the task of doing sth, hire a firm\",,,6
+g,engagieren,,,\"to give sb the task of doing sth, hire a firm\",,,7
+h,Dienstleistungsunternehmen,,,\"to give sb the task of doing sth, hire a firm\",,,8";
+/// Easy unlocks the first word, and removing the others brings it back from English.
+const TO_ENGLISH: &[&str] = &["space", "4", "k", "enter", "k", "enter"];
+const TO_ENGLISH_BACK: &[&str] = &["space", "4", "k", "enter", "k", "enter", "space"];
+const TO_ENGLISH_CONFIRM: &[&str] = &["space", "4", "k", "enter", "k", "enter", "k"];
+const TO_ENGLISH_PAST_SEVEN: &[&str] = &[
+    "space", "4", "k", "enter", "k", "enter", "k", "enter", "k", "enter", "k", "enter", "k",
+    "enter", "k", "enter",
+];
+
 const DEFAULT: (f32, f32) = (960., 640.);
 const SMALLEST: (f32, f32) = (640., 480.);
 
@@ -41,7 +63,7 @@ type Shot = (
     (f32, f32),
 );
 
-const CARDS: [Shot; 14] = [
+const CARDS: &[Shot] = &[
     ("der-front", DER, &[], DEFAULT),
     ("der-back", DER, &["space"], DEFAULT),
     ("die-back", DIE, &["space"], DEFAULT),
@@ -56,21 +78,31 @@ const CARDS: [Shot; 14] = [
     ("confirm-back", DIE, &["space", "k"], DEFAULT),
     ("confirm-small", LONG, &["space", "k"], SMALLEST),
     ("all-retired", DER, &["k", "enter"], DEFAULT),
+    ("english-front", DER, &["space", "4"], DEFAULT),
+    ("english-back", DER, &["space", "4", "space"], DEFAULT),
+    ("english-die-back", DIE, &["space", "4", "space"], DEFAULT),
+    ("english-hint-front", NOW, TO_ENGLISH, DEFAULT),
+    ("english-hint-back", NOW, TO_ENGLISH_BACK, DEFAULT),
+    (
+        "english-crowd-front",
+        CROWD,
+        TO_ENGLISH_PAST_SEVEN,
+        SMALLEST,
+    ),
+    ("english-long-front", LONG, &["space", "4"], SMALLEST),
+    ("english-confirm", NOW, TO_ENGLISH_CONFIRM, SMALLEST),
 ];
 
 fn main() {
-    for (name, word, keys, window_size) in CARDS {
-        let dir = tempfile::tempdir().unwrap();
+    for &(name, word, keys, window_size) in CARDS {
         let words = words(&format!("{HEADER}{word}\n"));
-        let tool = vocab(dir.path(), words, &clock());
-        screenshot(name, tool, window_size, || {}, keys);
+        let tool = |dir: &Path| vocab(dir, words.clone(), &clock());
+        screenshot(name, tool, window_size, |_| {}, keys);
     }
 
-    let dir = tempfile::tempdir().unwrap();
-    let tool = vocab(dir.path(), words(&format!("{HEADER}{DER}\n")), &clock());
-    let database = dir.path().join("progress.db");
-    let break_saving = || {
-        rusqlite::Connection::open(&database)
+    let tool = |dir: &Path| vocab(dir, words(&format!("{HEADER}{DER}\n")), &clock());
+    let break_saving = |dir: &Path| {
+        rusqlite::Connection::open(dir.join("progress.db"))
             .unwrap()
             .execute_batch(
                 "CREATE TRIGGER IF NOT EXISTS full BEFORE INSERT ON reviews
@@ -80,16 +112,19 @@ fn main() {
     };
     screenshot("save-error", tool, SMALLEST, break_saving, &["space", "3"]);
 
-    let missing = tempfile::tempdir().unwrap().path().join("translat-ed");
-    let tool = tool_with(move || open_deck(&missing));
-    screenshot("no-word-list", tool, SMALLEST, || {}, &[]);
+    let tool = |dir: &Path| {
+        let missing = dir.join("translat-ed");
+        tool_with(move || open_deck(&missing))
+    };
+    screenshot("no-word-list", tool, SMALLEST, |_| {}, &[]);
 }
 
+/// Each theme starts from an empty data folder.
 fn screenshot(
     name: &str,
-    tool: Tool,
+    tool: impl Fn(&Path) -> Tool,
     (width, height): (f32, f32),
-    before_keys: impl Fn(),
+    before_keys: impl Fn(&Path),
     keys: &[&str],
 ) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/screenshots");
@@ -102,12 +137,14 @@ fn screenshot(
             platform::current_headless_renderer,
         );
         cx.update(translat_ed::init);
-        let opening = cx.update(|cx| translat_ed::open_window(vec![tool.clone()], cx));
+        let data_dir = tempfile::tempdir().unwrap();
+        let tool = tool(data_dir.path());
+        let opening = cx.update(|cx| translat_ed::open_window(vec![tool], cx));
         cx.run_until_parked();
         let window = cx.update(|cx| cx.windows()[0]);
         drop(opening);
         cx.update(|cx| Theme::change(mode, None, cx));
-        before_keys();
+        before_keys(data_dir.path());
         let window_size = size(px(width), px(height));
         cx.update_window(window, |_, window, cx| {
             window.resize(window_size);
