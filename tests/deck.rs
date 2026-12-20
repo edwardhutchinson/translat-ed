@@ -171,34 +171,114 @@ fn hard_keeps_a_shaky_card_shaky_and_a_steady_card_steady() {
 }
 
 #[test]
-fn at_the_limit_shows_the_weakest_shaky_card_early() {
+fn due_short_steps_come_before_other_due_reviews() {
+    let mut f = Fixture::new(4);
+    f.grade("w0", Easy);
+    f.grade("w1", Easy);
+    f.wait(days(30)); // w0 and w1 are long overdue
+    f.grade("w2", Good); // due in 10 minutes
+    f.grade("w0", Again); // due in 5 minutes
+    assert_eq!(f.next(), Some("w1"));
+
+    f.wait(minutes(10));
+    f.grade("w3", Easy);
+    assert_eq!(f.next(), Some("w0"), "relearning, due longest");
+    f.grade("w0", Easy);
+    assert_eq!(f.next(), Some("w2"), "learning");
+    f.grade("w2", Easy);
+    assert_eq!(f.next(), Some("w1"));
+}
+
+#[test]
+fn at_the_limit_shows_the_shaky_card_seen_longest_ago() {
     let mut f = Fixture::new(13);
-    f.grade("w10", Good); // weaker than the Hard cards by now, but not shaky
-    f.wait(TimeDelta::seconds(30));
-    // Equal strength, so the one seen longest ago is the weakest.
+    f.grade("w10", Good); // seen first, but not shaky
+    f.wait(TimeDelta::seconds(1));
     for ix in [4, 0, 1, 2, 3, 5, 6, 7, 8, 9] {
-        f.grade(&format!("w{ix}"), Hard);
+        // Again makes a weaker memory, which must not matter.
+        f.grade(&format!("w{ix}"), if ix == 0 { Again } else { Hard });
         f.wait(TimeDelta::seconds(1));
     }
     assert_eq!(f.next(), Some("w4"));
-    f.grade("w4", Hard);
+    f.grade("w4", Again);
     assert_eq!(f.next(), Some("w0"));
 }
 
 #[test]
-fn with_no_new_words_shows_the_card_most_likely_to_be_forgotten_early() {
+fn with_no_new_words_shows_the_card_seen_longest_ago() {
     let mut f = Fixture::new(3);
-    f.grade("w2", Easy);
-    f.wait(minutes(1));
-    f.grade("w1", Good);
-    f.grade("w0", Easy);
-    f.wait(minutes(5));
-
-    // Good leaves a weaker memory than Easy, so it fades first.
-    assert_eq!(f.next(), Some("w1"));
-    f.grade("w1", Easy);
-    // Equal strength, so the one seen longest ago has faded most.
+    for (id, grade) in [("w2", Easy), ("w1", Good), ("w0", Again)] {
+        f.grade(id, grade);
+        f.wait(TimeDelta::seconds(1));
+    }
     assert_eq!(f.next(), Some("w2"));
+    f.grade("w2", Easy);
+    assert_eq!(f.next(), Some("w1"));
+}
+
+#[test]
+fn ties_go_to_the_most_common_word() {
+    let mut f = Fixture::new(4);
+    for id in ["w3", "w2", "w1", "w0"] {
+        f.grade(id, Good);
+    }
+    for _ in 0..5 {
+        f.restart();
+        assert_eq!(f.next(), Some("w1"), "seen at the same time");
+    }
+    f.wait(minutes(10));
+    assert_eq!(f.next(), Some("w1"), "due at the same time");
+}
+
+#[test]
+fn ten_failing_cards_take_turns() {
+    for pace in [5, 10, 30, 60, 120] {
+        let mut f = Fixture::new(20);
+        for ix in 0..10 {
+            f.grade(&format!("w{ix}"), Again);
+            f.wait(TimeDelta::seconds(pace));
+        }
+
+        let mut last_turn = [None; 10];
+        let mut turns = [0; 10];
+        for turn in 0..200 {
+            let id = f.next().unwrap().to_owned();
+            let ix: usize = id[1..].parse().unwrap();
+            assert!(ix < 10, "{id} is new");
+            if let Some(last) = last_turn[ix].replace(turn) {
+                assert!(turn - last > 5, "{id} on turns {last} and {turn}");
+            }
+            turns[ix] += 1;
+            f.grade(&id, Again);
+            f.wait(TimeDelta::seconds(pace));
+        }
+        assert_eq!(turns, [20; 10], "{pace} seconds per card");
+    }
+}
+
+#[test]
+fn a_forgotten_card_does_not_wait_for_the_backlog() {
+    let mut f = Fixture::new(450);
+    for _ in 0..2 {
+        for ix in 0..450 {
+            f.grade(&format!("w{ix}"), Good);
+        }
+    }
+    f.wait(days(14));
+
+    let forgotten = f.next().unwrap().to_owned();
+    f.grade(&forgotten, Again); // due in 5 minutes
+    for _ in 0..30 {
+        f.wait(TimeDelta::seconds(10));
+        let id = f.next().unwrap().to_owned();
+        if id == forgotten {
+            break;
+        }
+        f.grade(&id, Good);
+    }
+    assert_eq!(f.next(), Some(forgotten.as_str()));
+    let waited = f.clock.get() - DateTime::from_timestamp(1_800_000_000, 0).unwrap() - days(14);
+    assert_eq!(waited, minutes(5));
 }
 
 #[test]
@@ -393,6 +473,8 @@ fn weeks_of_study_follow_the_rules() {
     let mut f = Fixture::new(WORDS);
     let mut status = [New; WORDS];
     let mut due = [DateTime::<Utc>::MAX_UTC; WORDS];
+    let mut seen = [DateTime::<Utc>::MAX_UTC; WORDS];
+    let mut short_step = [false; WORDS];
     let mut last = None;
     let mut used = [0; 4];
     let mut seed = 7_u64;
@@ -411,30 +493,26 @@ fn weeks_of_study_follow_the_rules() {
             let now = f.clock.get();
             let id = f.next().expect("there is always a next card").to_owned();
             let ix: usize = id[1..].parse().unwrap();
-            let others = || (0..WORDS).filter(|ix| Some(*ix) != last);
+            let others = || (0..WORDS).filter(|ix| Some(*ix) != last && status[*ix] != Retired);
+            let shaky = status.iter().filter(|status| **status == Shaky).count();
 
             assert_ne!(Some(ix), last, "repeated {id}");
-            assert!(status[ix] != Retired, "{id} is retired");
 
-            let earliest_due = others()
-                .filter(|ix| status[*ix] != Retired && due[*ix] <= now)
-                .map(|ix| due[ix])
-                .min();
-            let shaky = status.iter().filter(|status| **status == Shaky).count();
-            let first_new = status.iter().position(|status| *status == New);
-            let rule = if let Some(earliest) = earliest_due {
-                assert_eq!(due[ix], earliest);
-                0
+            let next_due = others()
+                .filter(|ix| due[*ix] <= now)
+                .min_by_key(|ix| (!short_step[*ix], due[*ix]));
+            let first_new = others().find(|ix| status[*ix] == New);
+            let (rule, expected) = if next_due.is_some() {
+                (0, next_due)
+            } else if shaky < 10 && first_new.is_some() {
+                (1, first_new)
             } else if shaky >= 10 {
-                assert!(status[ix] == Shaky);
-                2
-            } else if let Some(first_new) = first_new {
-                assert_eq!(ix, first_new);
-                1
+                let shaky = others().filter(|ix| status[*ix] == Shaky);
+                (2, shaky.min_by_key(|ix| seen[*ix]))
             } else {
-                assert!(status[ix] != New);
-                3
+                (3, others().min_by_key(|ix| seen[*ix]))
             };
+            assert_eq!(Some(ix), expected, "rule {}", rule + 1);
             used[rule] += 1;
             last = Some(ix);
 
@@ -456,13 +534,17 @@ fn weeks_of_study_follow_the_rules() {
                     Hard if status[ix] == New => Shaky,
                     Hard => status[ix],
                 };
-                let millis = f
+                let (millis, phase): (i64, i64) = f
                     .database()
-                    .query_row("SELECT due FROM cards WHERE word_id = ?1", [&id], |row| {
-                        row.get(0)
-                    })
+                    .query_row(
+                        "SELECT due, phase FROM cards WHERE word_id = ?1",
+                        [&id],
+                        |row| row.try_into(),
+                    )
                     .unwrap();
                 due[ix] = DateTime::from_timestamp_millis(millis).unwrap();
+                short_step[ix] = phase != 2;
+                seen[ix] = now;
                 assert!(due[ix] > now);
             }
             f.wait(TimeDelta::seconds(5 + random(10) as i64));

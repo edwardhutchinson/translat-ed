@@ -19,6 +19,7 @@ pub struct Memory {
     pub phase: Phase,
 }
 
+/// The numbers are saved to disk, so never change them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
     Learning = 1,
@@ -71,10 +72,8 @@ impl Memory {
         }
     }
 
-    /// The chance of remembering the word now, from 0 to 1.
-    pub fn recall_chance(&self, now: DateTime<Utc>) -> f64 {
-        // The crate's own version counts whole days, so cards seen today would all tie.
-        let days = (now - self.last_review).as_seconds_f64().max(0.) / 86_400.;
-        Parameters::forgetting_curve(days, self.stability)
+    /// Whether the card is due again within minutes, not days.
+    pub fn in_short_step(&self) -> bool {
+        matches!(self.phase, Phase::Learning | Phase::Relearning)
     }
 }

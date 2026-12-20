@@ -6,7 +6,10 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
-use rusqlite::{Connection, OptionalExtension, params, types::Type};
+use rusqlite::{
+    Connection, OptionalExtension, ToSql, params,
+    types::{Assign, FromSql, FromSqlError, FromSqlResult, Type, ValueRef},
+};
 
 use super::{
     Card, Grade,
@@ -84,12 +87,7 @@ impl Store {
                     difficulty: row.get(4)?,
                     reps: row.get(5)?,
                     lapses: row.get(6)?,
-                    phase: match row.get(7)? {
-                        1 => Phase::Learning,
-                        2 => Phase::Review,
-                        3 => Phase::Relearning,
-                        other => return Err(out_of_range(7, other)),
-                    },
+                    phase: row.get(7)?,
                 },
                 shaky: row.get(8)?,
             };
@@ -134,14 +132,14 @@ impl Store {
             params![
                 word_id,
                 now.timestamp_millis(),
-                grade as i64,
+                grade,
                 memory.map(|memory| memory.due.timestamp_millis()),
                 memory.map(|memory| memory.last_review.timestamp_millis()),
                 memory.map(|memory| memory.stability),
                 memory.map(|memory| memory.difficulty),
                 memory.map(|memory| memory.reps),
                 memory.map(|memory| memory.lapses),
-                memory.map(|memory| memory.phase as i64),
+                memory.map(|memory| memory.phase),
                 before.map(|card| card.shaky),
             ],
         )?;
@@ -157,7 +155,7 @@ impl Store {
                 after.memory.difficulty,
                 after.memory.reps,
                 after.memory.lapses,
-                after.memory.phase as i64,
+                after.memory.phase,
                 after.shaky,
             ],
         )?;
@@ -174,15 +172,35 @@ impl Store {
     }
 }
 
-fn time(row: &rusqlite::Row, column: usize) -> rusqlite::Result<DateTime<Utc>> {
-    let millis = row.get(column)?;
-    DateTime::from_timestamp_millis(millis).ok_or_else(|| out_of_range(column, millis))
+impl ToSql for Grade {
+    fn to_sql(&self, slot: Assign) -> rusqlite::Result<()> {
+        slot.assign_int(*self as i64)
+    }
 }
 
-fn out_of_range(column: usize, value: i64) -> rusqlite::Error {
-    rusqlite::Error::FromSqlConversionFailure(
-        column,
-        Type::Integer,
-        format!("{value} is out of range").into(),
-    )
+impl ToSql for Phase {
+    fn to_sql(&self, slot: Assign) -> rusqlite::Result<()> {
+        slot.assign_int(*self as i64)
+    }
+}
+
+impl FromSql for Phase {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        let number = value.as_i64()?;
+        [Phase::Learning, Phase::Review, Phase::Relearning]
+            .into_iter()
+            .find(|phase| *phase as i64 == number)
+            .ok_or(FromSqlError::OutOfRange(number))
+    }
+}
+
+fn time(row: &rusqlite::Row, column: usize) -> rusqlite::Result<DateTime<Utc>> {
+    let millis = row.get(column)?;
+    DateTime::from_timestamp_millis(millis).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            column,
+            Type::Integer,
+            format!("{millis} is not a time").into(),
+        )
+    })
 }

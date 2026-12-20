@@ -17,6 +17,7 @@ use store::Store;
 /// New words wait while this many cards are shaky.
 pub const SHAKY_LIMIT: usize = 10;
 
+/// The numbers are saved to disk, so never change them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Grade {
     Again = 1,
@@ -73,17 +74,19 @@ impl Deck {
                 .iter()
                 .filter(|word| !self.retired.contains(&word.id))
         };
-        let shaky = active()
+        let shaky_count = active()
             .filter(|word| self.cards.get(&word.id).is_some_and(|card| card.shaky))
             .count();
         let others = active().filter(|word| Some(&word.id) != self.last_graded.as_ref());
-        self.pick(others, shaky, now).or_else(|| active().next())
+        self.pick(others, shaky_count, now)
+            .or_else(|| active().next())
     }
 
+    /// Ties go to the first word in the list.
     fn pick<'a>(
         &self,
         words: impl Iterator<Item = &'a Word>,
-        shaky: usize,
+        shaky_count: usize,
         now: DateTime<Utc>,
     ) -> Option<&'a Word> {
         let mut new = None;
@@ -94,31 +97,28 @@ impl Deck {
                 None => new = new.or(Some(word)),
             }
         }
-        let weakest = |shaky_only: bool| {
+        let seen_longest_ago = |shaky_only: bool| {
             seen.iter()
                 .filter(|(_, card)| card.shaky || !shaky_only)
-                .min_by(|(_, a), (_, b)| {
-                    let recall = |card: &Card| card.memory.recall_chance(now);
-                    recall(a).total_cmp(&recall(b))
-                })
+                .min_by_key(|(_, card)| card.memory.last_review)
                 .map(|(word, _)| *word)
         };
 
         seen.iter()
             .filter(|(_, card)| card.memory.due <= now)
-            .min_by_key(|(_, card)| card.memory.due)
+            .min_by_key(|(_, card)| (!card.memory.in_short_step(), card.memory.due))
             .map(|(word, _)| *word)
             .or_else(|| {
-                if shaky < SHAKY_LIMIT {
+                if shaky_count < SHAKY_LIMIT {
                     new
                 } else {
-                    weakest(true)
+                    seen_longest_ago(true)
                 }
             })
-            .or_else(|| weakest(false))
+            .or_else(|| seen_longest_ago(false))
     }
 
-    /// Saves the grade, then reschedules the word.
+    /// Reschedules the word and logs the review. If saving fails, nothing changes.
     pub fn grade(&mut self, word_id: &str, grade: Grade) -> Result<()> {
         self.check_in_list(word_id)?;
         if self.retired.contains(word_id) {
