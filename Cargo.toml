@@ -3,4 +3,16 @@ name = "translat-ed"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+driver = ["gpui-kit/driver"]
+
 [dependencies]
+gpui-kit = "1"
+
+[dev-dependencies]
+gpui-kit = { version = "1", features = ["test-support"] }
+
+# GPUI renders on the main thread, which the default test harness doesn't use.
+[[test]]
+name = "screenshots"
+harness = false
