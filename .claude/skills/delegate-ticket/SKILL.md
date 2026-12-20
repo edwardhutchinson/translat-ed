@@ -17,7 +17,7 @@ Take tickets in dependency order, one at a time. They share one working tree, an
    - Run the checks in `CLAUDE.md` yourself.
    - For UI work, open the PNGs and drive the real app.
    - Every "Done when" box needs evidence.
-4. **Review the code**: run the `code-review` skill, with the commit before this ticket as the fixed point and the ticket as the spec. It checks standards and spec, so read the diff yourself for bugs: edge cases, data loss, error handling.
+4. **Review the code**: run the `code-review` skill, with the commit before this ticket as the fixed point and the ticket as the spec. It checks standards and spec, so read the diff yourself for bugs: edge cases, data loss, error handling. For anything the user lives with over time, such as scheduling, ask the spec reviewer to simulate real use: a ticket's rules can be followed exactly and still play badly.
 5. **Fix**: send the findings worth fixing to the same subagent in one message, so it keeps its context. Drop nitpicks. Then repeat step 3 and read the new changes. Rerun `code-review` only if the fix was a redesign.
 6. **Close** the ticket: tick its boxes, comment with the commit and anything that differs from the ticket, then close it.
 7. **Learn**: if the subagent lost time on something the next one will also hit, add it to `BRIEF.md`.
