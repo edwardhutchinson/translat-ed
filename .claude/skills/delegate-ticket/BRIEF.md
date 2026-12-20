@@ -7,7 +7,7 @@ You own one ticket, from reading it to a tested commit. `CLAUDE.md` has the buil
 A personal macOS app for learning German, written in Rust. The first tool is Vocab: endless flashcards with spaced repetition. The user grades themselves. More tools will come later.
 
 - `src/lib.rs`: app setup and opening the window.
-- `src/tool.rs`: the list of tools. A new tool is a module plus one line here.
+- `src/tool.rs`: the list of tools. A new tool is a module with a `ToolView`, plus one line here.
 - `src/shell.rs`: the window, with the sidebar and the selected tool.
 - `src/vocab.rs`: the Vocab tool.
 - `src/words.rs`: loads the word list in rank order (level first, then most common) and applies `data/word-fixes.csv`, our hand-made corrections.
@@ -33,7 +33,9 @@ If the ticket is unclear, take the simplest reading and report it. Stop and repo
 - Import everything from `gpui_kit`, which re-exports GPUI. Components are in `gpui_kit::component`.
 - GPUI is newer than your training data. Read its source in `~/.cargo/registry/src/*/`: `gpui-0.3.0`, `gpui-component-1.0.0`, `gpui-kit-1.0.0`. `gpui-kit-1.0.0/TESTING.md` covers UI tests, and `src/driver/command.rs` lists the driver commands.
 - Some methods need a trait in scope. `detach_and_log_err` needs `gpui_kit::TaskExt`.
-- Key presses only reach a view that has focus.
+- The shell passes key presses to the open tool through `ToolView::on_key`, even while the sidebar has focus.
+- Ignore held keys (`is_held`) and clicks after the first in a double-click, or one press can act on two cards.
+- In headless tests, call `window.bounds_changed(cx)` after `window.resize`.
 - Take colours from `cx.theme()` where possible, and check both light and dark.
 
 ## Report back
