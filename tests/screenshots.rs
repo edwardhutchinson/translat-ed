@@ -1,7 +1,9 @@
 //! Renders each screen to `target/screenshots/` with no visible window.
 mod support;
 
-use std::{path::Path, sync::Arc};
+use std::{cell::Cell, path::Path, rc::Rc, sync::Arc};
+
+use chrono::TimeDelta;
 
 use gpui_kit::{
     HeadlessAppContext, Pixels, Size, Window,
@@ -12,8 +14,10 @@ use gpui_kit::{
 };
 use support::{clock, vocab, words};
 use translat_ed::{
+    deck::{Deck, Direction::GermanToEnglish, Grade::Good, UNLOCK_GAP},
     tool::Tool,
     vocab::{open_deck, tool_with},
+    words::Word,
 };
 
 const HEADER: &str = "id,word,article,plural,english,example_de,example_en,rank\n";
@@ -43,20 +47,25 @@ e,verpflichten,,,\"to give sb the task of doing sth, hire a firm\",,,5
 f,Beschäftigungsverhältnis,,,\"to give sb the task of doing sth, hire a firm\",,,6
 g,engagieren,,,\"to give sb the task of doing sth, hire a firm\",,,7
 h,Dienstleistungsunternehmen,,,\"to give sb the task of doing sth, hire a firm\",,,8";
-/// Easy unlocks the first word, and removing the others brings it back from English.
-const TO_ENGLISH: &[&str] = &["space", "4", "k", "enter", "k", "enter"];
-const TO_ENGLISH_BACK: &[&str] = &["space", "4", "k", "enter", "k", "enter", "space"];
-const TO_ENGLISH_CONFIRM: &[&str] = &["space", "4", "k", "enter", "k", "enter", "k"];
-const TO_ENGLISH_PAST_SEVEN: &[&str] = &[
-    "space", "4", "k", "enter", "k", "enter", "k", "enter", "k", "enter", "k", "enter", "k",
-    "enter", "k", "enter",
-];
+/// Made up, with case twins as in erste and die Erste.
+const TWINS: &str = "a,blorst,,,first,,,1
+b,Blorst,die,,first,,,2
+c,zuerst,,,first,,,3";
 
 const DEFAULT: (f32, f32) = (960., 640.);
 const SMALLEST: (f32, f32) = (640., 480.);
 
-/// A name, a word, the keys to press and the window size.
+/// Which way the first word is asked. English unlocks it and removes the other words first.
+#[derive(Clone, Copy)]
+enum Start {
+    German,
+    English,
+}
+use Start::*;
+
+/// The first card's direction, a name, the words, the keys to press and the window size.
 type Shot = (
+    Start,
     &'static str,
     &'static str,
     &'static [&'static str],
@@ -64,39 +73,40 @@ type Shot = (
 );
 
 const CARDS: &[Shot] = &[
-    ("der-front", DER, &[], DEFAULT),
-    ("der-back", DER, &["space"], DEFAULT),
-    ("die-back", DIE, &["space"], DEFAULT),
-    ("das-front", DAS, &[], DEFAULT),
-    ("das-back", DAS, &["space"], DEFAULT),
-    ("long-front", LONG, &[], SMALLEST),
-    ("long-back", LONG, &["space"], SMALLEST),
-    ("long-back-large", LONG, &["space"], DEFAULT),
-    ("no-extras-back", NO_EXTRAS, &["space"], DEFAULT),
-    ("no-article-back", NO_ARTICLE, &["space"], DEFAULT),
-    ("confirm-front", DER, &["k"], DEFAULT),
-    ("confirm-back", DIE, &["space", "k"], DEFAULT),
-    ("confirm-small", LONG, &["space", "k"], SMALLEST),
-    ("all-retired", DER, &["k", "enter"], DEFAULT),
-    ("english-front", DER, &["space", "4"], DEFAULT),
-    ("english-back", DER, &["space", "4", "space"], DEFAULT),
-    ("english-die-back", DIE, &["space", "4", "space"], DEFAULT),
-    ("english-hint-front", NOW, TO_ENGLISH, DEFAULT),
-    ("english-hint-back", NOW, TO_ENGLISH_BACK, DEFAULT),
-    (
-        "english-crowd-front",
-        CROWD,
-        TO_ENGLISH_PAST_SEVEN,
-        SMALLEST,
-    ),
-    ("english-long-front", LONG, &["space", "4"], SMALLEST),
-    ("english-confirm", NOW, TO_ENGLISH_CONFIRM, SMALLEST),
+    (German, "der-front", DER, &[], DEFAULT),
+    (German, "der-back", DER, &["space"], DEFAULT),
+    (German, "die-back", DIE, &["space"], DEFAULT),
+    (German, "das-front", DAS, &[], DEFAULT),
+    (German, "das-back", DAS, &["space"], DEFAULT),
+    (German, "long-front", LONG, &[], SMALLEST),
+    (German, "long-back", LONG, &["space"], SMALLEST),
+    (German, "long-back-large", LONG, &["space"], DEFAULT),
+    (German, "no-extras-back", NO_EXTRAS, &["space"], DEFAULT),
+    (German, "no-article-back", NO_ARTICLE, &["space"], DEFAULT),
+    (German, "confirm-front", DER, &["k"], DEFAULT),
+    (German, "confirm-back", DIE, &["space", "k"], DEFAULT),
+    (German, "confirm-small", LONG, &["space", "k"], SMALLEST),
+    (German, "all-retired", DER, &["k", "enter"], DEFAULT),
+    (English, "english-front", DER, &[], DEFAULT),
+    (English, "english-back", DER, &["space"], DEFAULT),
+    (English, "english-die-back", DIE, &["space"], DEFAULT),
+    (English, "english-hint-front", NOW, &[], DEFAULT),
+    (English, "english-hint-back", NOW, &["space"], DEFAULT),
+    (English, "english-crowd-front", CROWD, &[], SMALLEST),
+    (English, "english-long-front", LONG, &[], SMALLEST),
+    (English, "english-confirm", DER, &["k"], SMALLEST),
+    (English, "english-twin-front", TWINS, &[], DEFAULT),
 ];
 
 fn main() {
-    for &(name, word, keys, window_size) in CARDS {
+    for &(start, name, word, keys, window_size) in CARDS {
         let words = words(&format!("{HEADER}{word}\n"));
-        let tool = |dir: &Path| vocab(dir, words.clone(), &clock());
+        let tool = |dir: &Path| {
+            if let English = start {
+                ask_first_word_from_english(dir, &words);
+            }
+            vocab(dir, words.clone(), &clock())
+        };
         screenshot(name, tool, window_size, |_| {}, keys);
     }
 
@@ -117,6 +127,21 @@ fn main() {
         tool_with(move || open_deck(&missing))
     };
     screenshot("no-word-list", tool, SMALLEST, |_| {}, &[]);
+}
+
+/// Passes the first word a week apart, then removes the others.
+fn ask_first_word_from_english(dir: &Path, words: &[Word]) {
+    let now = clock().get();
+    let week_ago = now - UNLOCK_GAP - TimeDelta::hours(1);
+    let time = Rc::new(Cell::new(week_ago));
+    let clock = time.clone();
+    let mut deck = Deck::open(dir, words.to_vec(), move || clock.get()).unwrap();
+    deck.grade(&words[0].id, GermanToEnglish, Good).unwrap();
+    time.set(now - TimeDelta::hours(1));
+    deck.grade(&words[0].id, GermanToEnglish, Good).unwrap();
+    for word in &words[1..] {
+        deck.retire(&word.id).unwrap();
+    }
 }
 
 /// Each theme starts from an empty data folder.

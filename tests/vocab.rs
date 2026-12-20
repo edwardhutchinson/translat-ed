@@ -415,7 +415,7 @@ async fn removing_a_word_asks_first(cx: &mut TestAppContext) {
             }
             let word = window.find("word").bounds();
             window.press("k", cx);
-            assert_eq!(text(window, "confirm"), "Remove this word for good?");
+            assert_eq!(text(window, "confirm"), "Remove der Hund for good?");
             assert_eq!(window.find("word").bounds(), word, "the word moved");
             absent(window, &["flip", "grade-good"]);
 
@@ -616,16 +616,26 @@ async fn seven_days_later_the_word_is_asked_from_english(cx: &mut TestAppContext
     assert_eq!(directions, [1, 1, 1, 2]);
 }
 
+/// Grades each word Good, then again a week later, which unlocks them.
+fn unlock_all(session: &Session, window: &mut Window, cx: &mut App, words: usize) {
+    for _ in 0..words {
+        window.press("space", cx);
+        window.press("3", cx);
+    }
+    session.clock.set(session.clock.get() + TimeDelta::days(7));
+    for _ in 0..words {
+        window.press("space", cx);
+        window.press("3", cx);
+    }
+}
+
 #[gpui_kit::test]
 async fn a_shared_english_says_which_word_is_wanted(cx: &mut TestAppContext) {
     let session = Session::start(cx, NOW).await;
     session.run(cx, |window, cx| {
         assert_eq!(text(window, "word"), "jetzt");
         absent(window, &["same-english"]);
-        window.press("space", cx);
-        window.press("4", cx);
-        remove(window, cx);
-        remove(window, cx);
+        unlock_all(&session, window, cx, 3);
         assert_eq!(text(window, "prompt"), "now");
         assert_eq!(text(window, "same-english"), "Not: nun, nunmehr");
 
@@ -636,26 +646,27 @@ async fn a_shared_english_says_which_word_is_wanted(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn removing_from_english_removes_both_directions(cx: &mut TestAppContext) {
+async fn removing_from_english_names_the_word_and_removes_both_directions(cx: &mut TestAppContext) {
     let session = Session::start(cx, NOW).await;
     session.run(cx, |window, cx| {
-        window.press("space", cx);
-        window.press("4", cx);
-        window.press("space", cx);
-        window.press("4", cx);
+        unlock_all(&session, window, cx, 3);
         assert_eq!(text(window, "prompt"), "now");
-        assert_eq!(text(window, "same-english"), "Not: nun, nunmehr");
         window.press("k", cx);
-        assert_eq!(text(window, "confirm"), "Remove this word for good?");
+        assert_eq!(text(window, "confirm"), "Remove jetzt for good?");
         window.press("enter", cx);
-        assert_eq!(text(window, "word"), "nunmehr");
-        window.press("space", cx);
-        window.press("3", cx);
-        assert_eq!(text(window, "prompt"), "now");
-        window.press("space", cx);
-        assert_eq!(text(window, "word"), "nun");
-        window.press("3", cx);
-        assert_eq!(text(window, "word"), "nunmehr");
+        let mut answers = Vec::new();
+        for _ in 0..2 {
+            assert_eq!(text(window, "prompt").to_lowercase(), "now");
+            assert!(
+                text(window, "same-english").contains("jetzt"),
+                "retired words still count"
+            );
+            window.press("space", cx);
+            answers.push(text(window, "word"));
+            window.press("3", cx);
+        }
+        answers.sort();
+        assert_eq!(answers, ["nun", "nunmehr"]);
     });
     assert_eq!(session.retired(), 1);
 }

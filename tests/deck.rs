@@ -1,4 +1,4 @@
-use std::{cell::Cell, mem, ops::Not, rc::Rc};
+use std::{cell::Cell, mem, rc::Rc};
 
 use chrono::{DateTime, TimeDelta, Utc};
 use rusqlite::Connection;
@@ -142,8 +142,6 @@ fn due_reviews_come_before_new_words_longest_due_first() {
     f.grade("w1", Good);
     assert_eq!(f.next().as_deref(), Some("w0"));
     f.grade("w0", Good);
-    assert_eq!(f.next().as_deref(), Some("w2 en"), "Easy unlocked it");
-    f.grade("w2 en", Good);
     assert_eq!(f.next().as_deref(), Some("w3"));
 
     f.wait(days(60));
@@ -222,12 +220,12 @@ fn at_the_limit_shows_the_shaky_card_seen_longest_ago() {
 #[test]
 fn with_no_new_words_shows_the_card_seen_longest_ago() {
     let mut f = Fixture::new(3);
-    for (id, grade) in [("w2", Good), ("w1", Good), ("w0", Again)] {
+    for (id, grade) in [("w2", Easy), ("w1", Good), ("w0", Again)] {
         f.grade(id, grade);
         f.wait(TimeDelta::seconds(1));
     }
     assert_eq!(f.next().as_deref(), Some("w2"));
-    f.grade("w2", Good);
+    f.grade("w2", Easy);
     assert_eq!(f.next().as_deref(), Some("w1"));
 }
 
@@ -468,7 +466,7 @@ fn keeps_a_cards_strength_when_the_clock_goes_backwards() {
     f.wait(days(-300));
     f.grade("w0", Good);
     assert!(stability(&f) >= before);
-    assert_eq!(f.next().as_deref(), Some("w0 en"));
+    assert_eq!(f.next().as_deref(), Some("w0"));
 }
 
 #[test]
@@ -484,24 +482,11 @@ fn copes_with_a_word_that_keeps_being_forgotten() {
     assert_eq!(f.next().as_deref(), Some("w0"));
 }
 
-/// Grades the German to English card Good each time it's due, until the English to German
-/// card unlocks. Returns the gaps between reviews.
-fn unlock(f: &mut Fixture, id: &str) -> Vec<TimeDelta> {
-    let mut gaps = Vec::new();
-    loop {
-        f.grade(id, Good);
-        let due = f.due(id, 1);
-        let gap = due - f.clock.get();
-        gaps.push(gap);
-        if gap >= UNLOCK_GAP {
-            return gaps;
-        }
-        assert!(
-            f.next().unwrap().ends_with(" en").not(),
-            "unlocked after a {gap} gap"
-        );
-        f.clock.set(due);
-    }
+/// Unlocks a new word: Good, then Good again a week later.
+fn unlock(f: &mut Fixture, id: &str) {
+    f.grade(id, Good);
+    f.wait(UNLOCK_GAP);
+    f.grade(id, Good);
 }
 
 impl Fixture {
@@ -517,20 +502,45 @@ impl Fixture {
             .unwrap();
         DateTime::from_timestamp_millis(millis).unwrap()
     }
+
+    fn unlocked(&self, id: &str) -> bool {
+        self.database()
+            .query_row(
+                "SELECT count(*) FROM unlocked WHERE word_id = ?1",
+                [id],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap()
+            == 1
+    }
 }
 
 #[test]
-fn a_seven_day_gap_unlocks_english_to_german() {
+fn a_pass_a_week_after_the_last_german_review_unlocks_english_to_german() {
     assert_eq!(UNLOCK_GAP, days(7));
     let mut f = Fixture::new(1);
-    assert!(f.try_grade("w0 en", Good).is_err(), "still locked");
+    let just_under = UNLOCK_GAP - TimeDelta::milliseconds(1);
 
-    let gaps = unlock(&mut f, "w0");
-    assert!(gaps.len() > 2, "{gaps:?}");
+    f.grade("w0", Easy);
+    assert!(!f.unlocked("w0"), "Easy on a new word");
+    assert!(f.try_grade("w0 en", Good).is_err());
+    f.wait(just_under);
+    f.grade("w0", Good);
+    assert!(!f.unlocked("w0"), "just under a week");
+    f.wait(UNLOCK_GAP);
+    f.grade("w0", Again);
+    assert!(!f.unlocked("w0"), "Again");
+    f.wait(days(-30));
+    f.grade("w0", Good);
+    assert!(!f.unlocked("w0"), "the clock went backwards");
+    assert_eq!(f.next().as_deref(), Some("w0"));
+
+    f.wait(days(30) + UNLOCK_GAP);
+    f.grade("w0", Hard);
+    assert!(f.unlocked("w0"), "Hard a week after the last review");
     assert_eq!(f.next().as_deref(), Some("w0 en"));
     f.restart();
     assert_eq!(f.next().as_deref(), Some("w0 en"));
-    assert_eq!(f.count("unlocked"), 1);
 }
 
 #[test]
@@ -572,7 +582,10 @@ fn english_to_german_has_its_own_schedule_and_stays_unlocked() {
 #[test]
 fn a_newly_unlocked_card_comes_before_new_words() {
     let mut f = Fixture::new(4);
-    f.grade("w0", Easy); // due in weeks, so it unlocks at once
+    f.grade("w0", Good);
+    f.grade("w1", Good);
+    f.wait(UNLOCK_GAP);
+    f.grade("w0", Good);
     assert_eq!(
         f.next().as_deref(),
         Some("w1"),
@@ -584,7 +597,7 @@ fn a_newly_unlocked_card_comes_before_new_words() {
         Some("w1"),
         "still true after a restart"
     );
-    f.grade("w1", Easy);
+    f.grade("w1", Good);
     assert_eq!(f.next().as_deref(), Some("w0 en"));
     f.grade("w0 en", Good);
     assert_eq!(f.next().as_deref(), Some("w1 en"));
@@ -595,34 +608,38 @@ fn a_newly_unlocked_card_comes_before_new_words() {
 #[test]
 fn unlocked_cards_wait_and_count_under_the_shaky_limit() {
     let mut f = Fixture::new(13);
-    f.grade("w12", Easy);
+    f.grade("w10", Good);
+    f.grade("w11", Good);
+    f.wait(UNLOCK_GAP);
+    f.grade("w10", Good);
+    f.grade("w11", Good);
     for ix in 0..9 {
         f.grade(&format!("w{ix}"), Again);
     }
-    assert_eq!(f.next().as_deref(), Some("w12 en"));
-    f.grade("w12 en", Again);
-    assert_ne!(f.next().as_deref(), Some("w9"), "10 shaky cards");
-
-    f.grade("w12 en", Good);
-    f.grade("w10", Easy);
-    f.grade("w11", Again);
-    let next = f.next().unwrap();
-    assert!(next != "w10 en" && next != "w9", "{next}");
-    f.grade("w11", Good);
     assert_eq!(f.next().as_deref(), Some("w10 en"));
+    f.grade("w10 en", Again);
+    let next = f.next().unwrap();
+    assert!(
+        next != "w11 en" && next != "w9",
+        "10 shaky cards, but {next}"
+    );
+
+    f.grade("w10 en", Good);
+    assert_eq!(f.next().as_deref(), Some("w11 en"));
 }
 
 #[test]
 fn retiring_a_word_retires_both_directions() {
     let mut f = Fixture::new(2);
-    f.grade("w0", Easy);
+    unlock(&mut f, "w0");
     f.grade("w1", Again);
     f.deck.retire("w0").unwrap();
     f.wait(days(400));
     f.restart();
     for _ in 0..3 {
-        assert_eq!(f.next().as_deref(), Some("w1"));
-        f.grade("w1", Good);
+        let next = f.next().unwrap();
+        assert!(next.starts_with("w1"), "{next}");
+        f.grade(&next, Good);
     }
     assert!(f.try_grade("w0", Good).is_err());
     assert!(f.try_grade("w0 en", Good).is_err());
@@ -631,32 +648,46 @@ fn retiring_a_word_retires_both_directions() {
 }
 
 #[test]
-fn a_shared_english_names_the_other_german_words() {
+fn a_shared_english_names_the_other_german_words_as_on_their_backs() {
+    use translat_ed::words::Gender::{Das, Die};
     let made_up = [
-        ("w0", "Blorst", " Now "),
-        ("w1", "Quend", "now"),
-        ("w2", "Blorst", "now"), // listed twice with the same German
-        ("w3", "Frimm", "NOW"),
-        ("w4", "blorst", "now"), // differs from the answer only in case
-        ("w5", "Quend", "now"),
-        ("w6", "Zarp", "now, at present"),
-        ("w7", "Mulv", "fog"),
+        ("w0", "blorst", None, " Now "),
+        ("w1", "Quend", Some(Die), "now"),
+        ("w2", "blorst", None, "now"), // the same word again
+        ("w3", "Frimm", None, "NOW"),
+        ("w4", "Blorst", Some(Das), "now"), // differs from the answer only in case
+        ("w5", "Quend", Some(Die), "now"),
+        ("w6", "Zarp", None, "now, at present"),
+        ("w7", "Mulv", None, "fog"),
     ];
     let words = made_up
         .iter()
         .enumerate()
-        .map(|(ix, (id, german, english))| Word {
+        .map(|(ix, (id, german, gender, english))| Word {
             id: id.to_string(),
             german: german.to_string(),
+            gender: *gender,
             english: Some(english.to_string()),
             ..word(ix)
         })
         .collect();
     let mut f = Fixture::with_words(words);
     f.deck.retire("w3").unwrap();
-    f.grade("w0", Easy);
-    f.grade("w7", Easy);
+    for id in ["w4", "w7", "w0"] {
+        f.grade(id, Good);
+    }
+    f.wait(UNLOCK_GAP);
+    for id in ["w4", "w7", "w0"] {
+        f.grade(id, Good);
+    }
 
+    let card = f.deck.next_card().unwrap();
+    assert_eq!(
+        (card.word.id.as_str(), card.direction),
+        ("w4", EnglishToGerman)
+    );
+    assert_eq!(card.same_english, ["blorst", "die Quend", "Frimm"]);
+    f.grade("w4 en", Good);
     let card = f.deck.next_card().unwrap();
     assert_eq!(
         (card.word.id.as_str(), card.direction),
@@ -664,18 +695,18 @@ fn a_shared_english_names_the_other_german_words() {
     );
     assert_eq!(
         card.same_english,
-        ["Quend", "Frimm"],
+        ["die Quend", "Frimm", "das Blorst"],
         "retired words still count"
     );
     f.grade("w0 en", Good);
-    f.deck.retire("w1").unwrap();
-    f.deck.retire("w2").unwrap();
-    f.deck.retire("w4").unwrap();
-    f.deck.retire("w5").unwrap();
-    for id in ["w7", "w6"] {
+    for id in ["w0", "w1", "w2", "w4", "w5"] {
+        f.deck.retire(id).unwrap();
+    }
+    f.wait(minutes(10));
+    for _ in 0..3 {
         let card = f.deck.next_card().unwrap();
-        assert_eq!(card.word.id, id);
-        assert!(card.same_english.is_empty(), "{id}");
+        assert!(["w6", "w7"].contains(&card.word.id.as_str()));
+        assert!(card.same_english.is_empty(), "{}", card.word.id);
         f.grade(&f.next().unwrap(), Good);
     }
 }
@@ -714,49 +745,58 @@ CREATE TABLE retired (
 PRAGMA user_version = 1;
 ";
 
-/// Version 1 progress for words `w0`… Times are in days from `start`.
+/// Version 1 progress for words `w0`… Each review is a word, its time, its grade and the
+/// previous review's time, which is `None` for the first.
 ///
-/// w0 is 8 days apart now. w1 was 10 days apart before an Again. w2 was never 7 days apart.
-/// w3 is retired, w4 is in a short step and w5 is new. `gone` is no longer in the list.
+/// Unlocks w0 (a pass 8 days after the last review), w1 (the same, though it later had an Again)
+/// and w5 (Hard exactly a week later). Not w2 (6 days), w6 (a week less 1 ms), w7 (Again after
+/// 8 days), w3 (retired) or w4 (one review). w8 is new and `gone` is no longer in the list.
 fn version_1_progress(start: DateTime<Utc>) -> String {
-    let at = |days: f64| start.timestamp_millis() + (days * 86_400_000.) as i64;
-    let card = |id, due, last, stability, phase, shaky| {
-        format!(
-            "INSERT INTO cards VALUES ('{id}', {}, {}, {stability}, 5.1, 4, 1, {phase}, {shaky});",
-            at(due),
-            at(last)
-        )
-    };
-    let first_review = |ix, id, time, grade| {
-        format!(
-            "INSERT INTO reviews VALUES ({ix}, '{id}', {}, {grade},
-                NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);",
-            at(time)
-        )
-    };
-    let review = |ix, id, time, grade, due, last| {
-        format!(
-            "INSERT INTO reviews VALUES ({ix}, '{id}', {}, {grade}, {}, {}, 9.7, 5.2, 4, 0, 2, 0);",
-            at(time),
-            at(due),
-            at(last)
-        )
-    };
-    [
-        VERSION_1.to_owned(),
-        card("w0", 9., 1., 8.5, 2, 0),
-        card("w1", 20.01, 20., 0.4, 3, 1),
-        card("w2", 26.99, 20., 6.2, 2, 0),
-        card("w4", 20.02, 20.003, 0.2, 1, 1),
-        card("gone", 30., 29., 1.5, 2, 0),
-        first_review(1, "w0", 1., 3),
-        review(2, "w1", 10., 3, 10., 0.),
-        review(3, "w1", 20., 1, 20., 10.),
-        review(4, "w2", 20., 3, 20., 14.),
-        first_review(5, "w4", 20.003, 2),
-        format!("INSERT INTO retired VALUES ('w3', {});", at(0.5)),
-    ]
-    .join("\n")
+    let day = |days: f64| start + TimeDelta::milliseconds((days * 86_400_000.) as i64);
+    let reviews = [
+        ("w0", day(1.), 3, None),
+        ("w0", day(9.), 3, Some(day(1.))),
+        ("w1", day(0.), 3, None),
+        ("w1", day(10.), 3, Some(day(0.))),
+        ("w1", day(20.), 1, Some(day(10.))),
+        ("w2", day(14.), 3, None),
+        ("w2", day(20.), 4, Some(day(14.))),
+        ("w3", day(0.), 3, None),
+        ("w3", day(10.), 3, Some(day(0.))),
+        ("w4", day(20.003), 2, None),
+        ("w5", day(2.), 3, None),
+        ("w5", day(2.) + UNLOCK_GAP, 2, Some(day(2.))),
+        ("w6", day(2.), 3, None),
+        (
+            "w6",
+            day(2.) + UNLOCK_GAP - TimeDelta::milliseconds(1),
+            3,
+            Some(day(2.)),
+        ),
+        ("w7", day(1.), 3, None),
+        ("w7", day(9.), 1, Some(day(1.))),
+        ("gone", day(19.), 3, None),
+    ];
+    let mut sql = VERSION_1.to_owned();
+    for (ix, (id, time, grade, before)) in reviews.iter().enumerate() {
+        let before = before.map_or("NULL, NULL".into(), |before: DateTime<Utc>| {
+            format!("{}, {}", time.timestamp_millis(), before.timestamp_millis())
+        });
+        sql += &format!(
+            "INSERT INTO reviews VALUES ({}, '{id}', {}, {grade}, {before}, 9.7, 5.2, 4, 0, 2, 0);
+             INSERT OR REPLACE INTO cards VALUES ('{id}', {}, {}, 3.5, 5.1, 4, 1, {}, {});",
+            ix + 1,
+            time.timestamp_millis(),
+            (*time + days(3)).timestamp_millis(),
+            time.timestamp_millis(),
+            if *grade == 1 { 3 } else { 2 },
+            i64::from(*grade == 1),
+        );
+    }
+    sql + &format!(
+        "INSERT INTO retired VALUES ('w3', {});",
+        day(12.).timestamp_millis()
+    )
 }
 
 /// Every row of a table, as text, in a fixed order.
@@ -775,6 +815,7 @@ fn rows(database: &Connection, query: &str) -> Vec<String> {
         .collect()
 }
 
+/// Also fails if the upgrade's week differs from `UNLOCK_GAP`.
 #[test]
 fn upgrades_version_1_progress_losing_nothing() {
     let dir = tempfile::tempdir().unwrap();
@@ -787,8 +828,8 @@ fn upgrades_version_1_progress_losing_nothing() {
     let retired = rows(&old, "SELECT * FROM retired");
     drop(old);
 
-    let clock = Rc::new(Cell::new(start + days(21)));
-    let words: Vec<_> = (0..6).map(word).collect();
+    let clock = Rc::new(Cell::new(start + days(30)));
+    let words: Vec<_> = (0..9).map(word).collect();
     let mut f = Fixture {
         deck: open(&dir, &words, &clock).unwrap(),
         dir,
@@ -809,7 +850,7 @@ fn upgrades_version_1_progress_losing_nothing() {
         ),
         cards
     );
-    assert_eq!(f.count("cards"), 5);
+    assert_eq!(f.count("cards"), 9);
     assert_eq!(
         rows(
             &database,
@@ -820,28 +861,22 @@ fn upgrades_version_1_progress_losing_nothing() {
         ),
         reviews
     );
-    assert_eq!(f.count("reviews"), 5);
+    assert_eq!(f.count("reviews"), 17);
     assert_eq!(rows(&database, "SELECT * FROM retired"), retired);
     assert_eq!(
         rows(&database, "SELECT word_id FROM unlocked ORDER BY word_id"),
-        ["Text(\"w0\")", "Text(\"w1\")"]
+        ["Text(\"w0\")", "Text(\"w1\")", "Text(\"w5\")"]
     );
 
-    // w4 was graded last, so w1 comes first. w0 is overdue.
-    for id in ["w1", "w4", "w0"] {
-        assert_eq!(f.next().as_deref(), Some(id));
-        f.grade(id, Good);
+    for id in ["w0", "w1", "w5"] {
+        f.grade(&format!("{id} en"), Good);
     }
-    for id in ["w1 en", "w0 en", "w5"] {
-        assert_eq!(
-            f.next().as_deref(),
-            Some(id),
-            "unlocked cards come before new words"
-        );
-        f.grade(id, Good);
+    for id in ["w2", "w3", "w4", "w6", "w7", "w8"] {
+        assert!(f.try_grade(&format!("{id} en"), Good).is_err(), "{id}");
     }
-    assert!(f.try_grade("w2 en", Good).is_err(), "w2 never had 7 days");
     assert!(f.try_grade("w3", Good).is_err(), "w3 is still retired");
+    let next = f.next().unwrap();
+    f.grade(&next, Good);
 }
 
 #[test]
@@ -868,7 +903,7 @@ fn a_failed_upgrade_leaves_version_1_alone() {
         rows(&database, "SELECT * FROM cards ORDER BY word_id"),
         before
     );
-    assert_eq!(f.count("reviews"), 5);
+    assert_eq!(f.count("reviews"), 17);
 }
 
 /// Six weeks of mixed grades, checking each card against the ticket's rules.
@@ -882,7 +917,7 @@ fn weeks_of_study_follow_the_rules() {
     }
     use Status::*;
 
-    const WORDS: usize = 150;
+    const WORDS: usize = 250;
     // Card `2 * word` asks for the English, and `2 * word + 1` for the German.
     const CARDS: usize = WORDS * 2;
     let mut f = Fixture::new(WORDS);
@@ -981,9 +1016,9 @@ fn weeks_of_study_follow_the_rules() {
                     .unwrap();
                 due[card] = DateTime::from_timestamp_millis(millis).unwrap();
                 short_step[card] = phase != 2;
-                seen[card] = now;
+                let previous = mem::replace(&mut seen[card], now);
                 assert!(due[card] > now);
-                if card.is_multiple_of(2) && due[card] - now >= UNLOCK_GAP {
+                if card.is_multiple_of(2) && grade != Again && now - previous >= UNLOCK_GAP {
                     unlocked[ix] = true;
                 }
             }

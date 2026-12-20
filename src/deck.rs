@@ -14,7 +14,8 @@ use store::{Review, Store};
 /// New words wait while this many cards are shaky.
 pub const SHAKY_LIMIT: usize = 10;
 
-/// A word's English to German card unlocks once its German to English reviews are this far apart.
+/// A word's English to German card unlocks when its German to English card is passed this long
+/// after its previous review.
 pub const UNLOCK_GAP: TimeDelta = TimeDelta::days(7);
 
 /// The numbers are saved to disk, so never change them.
@@ -33,12 +34,16 @@ pub enum Direction {
     EnglishToGerman = 2,
 }
 
-/// A card to show.
+impl Direction {
+    pub const ALL: [Direction; 2] = [Direction::GermanToEnglish, Direction::EnglishToGerman];
+}
+
 #[derive(Clone, Debug)]
 pub struct Flashcard {
     pub word: Word,
     pub direction: Direction,
-    /// Other German words with the same English, so the learner knows which one is wanted.
+    /// Other German words with the same English, with their articles, so the learner knows
+    /// which one is wanted.
     pub same_english: Vec<String>,
 }
 
@@ -200,20 +205,14 @@ impl Deck {
     }
 
     /// Retired words count too: the learner knows them, so could well answer with one.
-    ///
-    /// Leaves out words spelled like the answer but for case, such as Erste for erste, which
-    /// would give it away.
     fn same_english(&self, answer: &Word) -> Vec<String> {
-        let normal = |text: &str| text.trim().to_lowercase();
-        let english = answer.english.as_deref().map(normal);
-        let mut germans = vec![normal(&answer.german)];
+        let english = |word: &Word| word.english.as_deref().map(|e| e.trim().to_lowercase());
+        let wanted = english(answer);
         let mut others = Vec::new();
         for word in &self.words {
-            if word.english.as_deref().map(normal) == english
-                && !germans.contains(&normal(&word.german))
-            {
-                germans.push(normal(&word.german));
-                others.push(word.german.clone());
+            let name = word.with_article();
+            if english(word) == wanted && name != answer.with_article() && !others.contains(&name) {
+                others.push(name);
             }
         }
         others
@@ -239,8 +238,12 @@ impl Deck {
                 Grade::Good | Grade::Easy => false,
             },
         };
-        let unlocks =
-            direction == Direction::GermanToEnglish && card.memory.review_gap() >= UNLOCK_GAP;
+        let unlocks = direction == Direction::GermanToEnglish
+            && grade != Grade::Again
+            && !progress.unlocked
+            && before
+                .as_ref()
+                .is_some_and(|before| now - before.memory.last_review >= UNLOCK_GAP);
         progress.unlocked |= unlocks;
         self.store.save_grade(&Review {
             word_id,

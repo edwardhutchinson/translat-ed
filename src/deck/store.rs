@@ -51,7 +51,8 @@ CREATE TABLE retired (
 ";
 
 /// Adds the English to German direction. Earlier progress is all German to English, which is 1.
-/// Words that ever had 7 days (604800000 ms) between reviews start unlocked.
+/// Unlocks words as `Deck::grade` would have: a pass at least 7 days (604800000 ms) after the
+/// previous review. That must match `UNLOCK_GAP`.
 const VERSION_2: &str = "
 ALTER TABLE reviews ADD COLUMN direction INTEGER NOT NULL DEFAULT 1;
 ALTER TABLE cards RENAME TO old_cards;
@@ -76,12 +77,12 @@ CREATE TABLE unlocked (
     word_id TEXT PRIMARY KEY
 ) STRICT;
 INSERT INTO unlocked
-    SELECT word_id FROM cards WHERE due - last_review >= 604800000
-    UNION
-    SELECT word_id FROM reviews WHERE due_before - last_review_before >= 604800000;
+    SELECT DISTINCT word_id FROM reviews
+    WHERE grade >= 2
+        AND reviewed_at - last_review_before >= 604800000
+        AND word_id NOT IN (SELECT word_id FROM retired);
 ";
 
-/// A grade to save.
 pub struct Review<'a> {
     pub word_id: &'a str,
     pub direction: Direction,
@@ -247,7 +248,7 @@ impl ToSql for Direction {
 impl FromSql for Direction {
     fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
         let number = value.as_i64()?;
-        [Direction::GermanToEnglish, Direction::EnglishToGerman]
+        Direction::ALL
             .into_iter()
             .find(|direction| *direction as i64 == number)
             .ok_or(FromSqlError::OutOfRange(number))

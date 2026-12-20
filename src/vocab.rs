@@ -91,7 +91,6 @@ impl Vocab {
         }
     }
 
-    /// Changes the study, then redraws.
     fn act(&mut self, act: impl FnOnce(&mut Study), cx: &mut Context<Self>) {
         if let Ok(study) = &mut self.study {
             act(study);
@@ -174,9 +173,14 @@ impl Vocab {
             .items_center()
             .justify_center()
             .gap_2();
-        if study.confirming() {
+        if let Some(card) = study.card().filter(|_| study.confirming()) {
+            // An English front hasn't shown the German yet, so name the word being removed.
+            let question = format!("Remove {} for good?", card.word.with_article());
             return controls
-                .child(field("confirm", "Remove this word for good?").text_sm())
+                .child(
+                    // Only the longest words in the smallest window get cut short.
+                    field("confirm", question).min_w_0().truncate().text_sm(),
+                )
                 .child(
                     key_button("confirm-remove", "Remove", "Enter")
                         .danger()
@@ -438,7 +442,6 @@ fn direction_label(direction: Direction) -> &'static str {
     }
 }
 
-/// The big text at the top of the card.
 fn top_text(card: &Flashcard, flipped: bool) -> SharedString {
     match (card.direction, &card.word.english) {
         (Direction::EnglishToGerman, Some(english)) if !flipped => english.clone().into(),

@@ -40,6 +40,16 @@ pub enum Gender {
     Das,
 }
 
+impl Word {
+    /// "der Hund", or the word alone if it has no article.
+    pub fn with_article(&self) -> String {
+        match self.gender {
+            Some(gender) => format!("{} {}", gender.article(), self.german),
+            None => self.german.clone(),
+        }
+    }
+}
+
 impl Gender {
     pub fn article(self) -> &'static str {
         match self {
