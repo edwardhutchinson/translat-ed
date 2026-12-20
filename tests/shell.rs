@@ -9,9 +9,11 @@ use gpui_kit::{
     test::{TestQueryExt, TestWindowExt},
 };
 use tempfile::TempDir;
-use translat_ed::tool::{self, Tool};
+use translat_ed::tool::{self, Tool, ToolView};
 
 struct Other(FocusHandle);
+
+impl ToolView for Other {}
 
 impl Focusable for Other {
     fn focus_handle(&self, _: &App) -> FocusHandle {

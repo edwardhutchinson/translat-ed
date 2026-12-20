@@ -124,6 +124,18 @@ fn a_missing_list_names_the_command_to_run() {
     assert!(error.contains("python3 scripts/fetch_words.py"), "{error}");
 }
 
+#[test]
+fn a_list_with_nothing_to_learn_is_an_error() {
+    for rows in ["", HEADER, &format!("{HEADER}x-a,Blorst,das,,,,,1\n")] {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("words.csv"), rows).unwrap();
+        let error = words::load(dir.path()).unwrap_err().to_string();
+
+        assert!(error.contains("is empty"), "{error}");
+        assert!(error.contains("python3 scripts/fetch_words.py"), "{error}");
+    }
+}
+
 /// Checks the downloaded list. Run with `cargo test --test words -- --ignored --nocapture`.
 #[test]
 #[ignore = "needs the downloaded word list"]

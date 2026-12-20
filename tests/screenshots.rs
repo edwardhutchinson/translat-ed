@@ -41,7 +41,7 @@ type Shot = (
     (f32, f32),
 );
 
-const CARDS: [Shot; 11] = [
+const CARDS: [Shot; 14] = [
     ("der-front", DER, &[], DEFAULT),
     ("der-back", DER, &["space"], DEFAULT),
     ("die-back", DIE, &["space"], DEFAULT),
@@ -52,7 +52,10 @@ const CARDS: [Shot; 11] = [
     ("long-back-large", LONG, &["space"], DEFAULT),
     ("no-extras-back", NO_EXTRAS, &["space"], DEFAULT),
     ("no-article-back", NO_ARTICLE, &["space"], DEFAULT),
-    ("all-retired", DER, &["k"], DEFAULT),
+    ("confirm-front", DER, &["k"], DEFAULT),
+    ("confirm-back", DIE, &["space", "k"], DEFAULT),
+    ("confirm-small", LONG, &["space", "k"], SMALLEST),
+    ("all-retired", DER, &["k", "enter"], DEFAULT),
 ];
 
 fn main() {

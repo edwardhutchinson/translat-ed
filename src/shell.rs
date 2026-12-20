@@ -1,5 +1,5 @@
 use gpui_kit::{
-    AnyView, Context, FocusHandle, IntoElement, Render, Subscription, Window,
+    Context, IntoElement, Render, Subscription, Window,
     component::{
         ActiveTheme, Theme,
         sidebar::{Sidebar, SidebarCollapsible, SidebarMenu, SidebarMenuItem},
@@ -9,24 +9,18 @@ use gpui_kit::{
     px,
 };
 
-use crate::tool::Tool;
+use crate::tool::{OpenTool, Tool};
 
 /// The main window: a sidebar of tools beside the selected tool.
 pub struct Shell {
-    tools: Vec<(Tool, AnyView, FocusHandle)>,
+    tools: Vec<OpenTool>,
     selected: usize,
     _appearance: Subscription,
 }
 
 impl Shell {
     pub fn new(tools: Vec<Tool>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let tools = tools
-            .into_iter()
-            .map(|tool| {
-                let (view, focus) = (tool.build)(window, cx);
-                (tool, view, focus)
-            })
-            .collect();
+        let tools = tools.iter().map(|tool| tool.open(window, cx)).collect();
         Theme::sync_system_appearance(Some(window), cx);
         let appearance = cx.observe_window_appearance(window, |_, window, cx| {
             Theme::sync_system_appearance(Some(window), cx);
@@ -42,19 +36,18 @@ impl Shell {
 
     fn select(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.selected = ix;
-        // Key presses only reach the focused view.
-        window.focus(&self.tools[ix].2, cx);
+        window.focus(&self.tools[ix].focus, cx);
         cx.notify();
     }
 
     pub fn selected_tool(&self) -> &'static str {
-        self.tools[self.selected].0.name
+        self.tools[self.selected].name
     }
 }
 
 impl Render for Shell {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let items = self.tools.iter().enumerate().map(|(ix, (tool, ..))| {
+        let items = self.tools.iter().enumerate().map(|(ix, tool)| {
             SidebarMenuItem::new(tool.name)
                 .id(tool.name)
                 .icon(tool.icon.clone())
@@ -62,7 +55,12 @@ impl Render for Shell {
                 .on_click(cx.listener(move |this, _, window, cx| this.select(ix, window, cx)))
         });
 
+        let selected = &self.tools[self.selected];
+        let on_key = selected.on_key.clone();
+
         div()
+            // Here, not in the tool, so keys also arrive while the sidebar has focus.
+            .on_key_down(move |event, window, cx| on_key(event, window, cx))
             .size_full()
             .flex()
             .bg(cx.theme().background)
@@ -78,7 +76,7 @@ impl Render for Shell {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .child(self.tools[self.selected].1.clone()),
+                    .child(selected.view.clone()),
             )
     }
 }

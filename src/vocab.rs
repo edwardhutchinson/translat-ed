@@ -1,14 +1,15 @@
 //! Endless German to English flashcards, graded by the learner.
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{Error, Result};
 use chrono::Utc;
 use gpui_kit::{
-    App, AppContext, Context, FocusHandle, Focusable, Hsla, IntoElement, KeyDownEvent, Render,
-    Role, SharedString, TestSupportExt, Window,
+    App, AppContext, ClickEvent, Context, FocusHandle, Focusable, Hsla, IntoElement, KeyDownEvent,
+    Render, Role, SharedString, TestSupportExt, Window,
     component::{
-        ActiveTheme, IconName, Sizable, StyledExt,
+        ActiveTheme, Disableable, IconName, Sizable, StyledExt,
         button::{Button, ButtonVariants},
+        clipboard::Clipboard,
         kbd::Kbd,
     },
     div,
@@ -19,15 +20,42 @@ use gpui_kit::{
 use crate::{
     data_dir,
     deck::{Deck, Grade},
-    tool::Tool,
-    words::{self, Gender, Word},
+    tool::{Tool, ToolView},
+    words::{self, FETCH_COMMAND, Gender, Word},
 };
 
-const GRADES: [(Grade, &str, &str, &str); 4] = [
-    (Grade::Again, "1", "grade-again", "Again"),
-    (Grade::Hard, "2", "grade-hard", "Hard"),
-    (Grade::Good, "3", "grade-good", "Good"),
-    (Grade::Easy, "4", "grade-easy", "Easy"),
+struct GradeButton {
+    grade: Grade,
+    key: &'static str,
+    id: &'static str,
+    label: &'static str,
+}
+
+const GRADES: [GradeButton; 4] = [
+    GradeButton {
+        grade: Grade::Again,
+        key: "1",
+        id: "grade-again",
+        label: "Again",
+    },
+    GradeButton {
+        grade: Grade::Hard,
+        key: "2",
+        id: "grade-hard",
+        label: "Hard",
+    },
+    GradeButton {
+        grade: Grade::Good,
+        key: "3",
+        id: "grade-good",
+        label: "Good",
+    },
+    GradeButton {
+        grade: Grade::Easy,
+        key: "4",
+        id: "grade-easy",
+        label: "Easy",
+    },
 ];
 
 pub fn tool() -> Tool {
@@ -52,6 +80,8 @@ struct Vocab {
     /// Kept until it's graded or retired. `None` once every word is retired.
     card: Option<Word>,
     flipped: bool,
+    /// Waiting for a yes or no to removing the word for good.
+    confirming: bool,
     save_error: Option<SharedString>,
     focus: FocusHandle,
 }
@@ -65,6 +95,7 @@ impl Vocab {
                 .and_then(|deck| deck.next_card().cloned()),
             deck,
             flipped: false,
+            confirming: false,
             save_error: None,
             focus: cx.focus_handle(),
         }
@@ -79,6 +110,18 @@ impl Vocab {
         if self.flipped {
             self.finish_card(|deck, id| deck.grade(id, grade), cx);
         }
+    }
+
+    fn ask_to_retire(&mut self, cx: &mut Context<Self>) {
+        self.confirming = true;
+        self.save_error = None;
+        cx.notify();
+    }
+
+    fn cancel_retire(&mut self, cx: &mut Context<Self>) {
+        self.confirming = false;
+        self.save_error = None;
+        cx.notify();
     }
 
     fn retire(&mut self, cx: &mut Context<Self>) {
@@ -98,33 +141,15 @@ impl Vocab {
             Ok(()) => {
                 self.card = deck.next_card().cloned();
                 self.flipped = false;
+                self.confirming = false;
                 self.save_error = None;
             }
             Err(error) => {
-                self.save_error = Some(format!("Not saved, please try again. {error:#}").into());
+                self.save_error =
+                    Some(format!("Not saved, please try again. ({})", explain(&error)).into());
             }
         }
         cx.notify();
-    }
-
-    fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.modifiers.modified() {
-            return;
-        }
-        let key = event.keystroke.key.as_str();
-        let grade = GRADES.iter().find(|(_, grade_key, ..)| *grade_key == key);
-        if grade.is_none() && key != "space" && key != "k" {
-            return;
-        }
-        cx.stop_propagation();
-        if event.is_held {
-            return;
-        }
-        match grade {
-            Some((grade, ..)) => self.grade(*grade, cx),
-            None if key == "space" => self.flip(cx),
-            None => self.retire(cx),
-        }
     }
 
     fn render_card(&self, word: &Word, cx: &mut Context<Self>) -> impl IntoElement {
@@ -177,17 +202,67 @@ impl Vocab {
     }
 
     fn render_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let controls = div().flex_none().h(px(36.)).flex().justify_center().gap_3();
+        let controls = div()
+            .flex_none()
+            .h(px(36.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap_2();
+        if self.confirming {
+            return controls
+                .child(field("confirm", "Remove this word for good?").text_sm())
+                .child(
+                    key_button("confirm-remove", "Remove", "Enter")
+                        .danger()
+                        .on_click(on_first_click(Self::retire, cx)),
+                )
+                .child(
+                    key_button("confirm-cancel", "Cancel", "Esc")
+                        .on_click(on_first_click(Self::cancel_retire, cx)),
+                );
+        }
         if !self.flipped {
             return controls.child(
-                key_button("flip", "Show answer", "Space")
-                    .on_click(cx.listener(|this, _, _, cx| this.flip(cx))),
+                key_button("flip", "Show answer", "Space").on_click(on_first_click(Self::flip, cx)),
             );
         }
-        controls.children(GRADES.map(|(grade, key, id, label)| {
-            key_button(id, label, key)
-                .on_click(cx.listener(move |this, _, _, cx| this.grade(grade, cx)))
+        controls.children(GRADES.map(|button| {
+            key_button(button.id, button.label, button.key).on_click(on_first_click(
+                move |this, cx| this.grade(button.grade, cx),
+                cx,
+            ))
         }))
+    }
+}
+
+impl ToolView for Vocab {
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.card.is_none() || event.keystroke.modifiers.modified() {
+            return;
+        }
+        let key = event.keystroke.key.as_str();
+        let grade = GRADES.iter().find(|button| button.key == key);
+        let is_card_key = grade.is_some()
+            || matches!(key, "space" | "k")
+            || self.confirming && matches!(key, "enter" | "escape");
+        if !is_card_key {
+            return;
+        }
+        cx.stop_propagation();
+        if event.is_held {
+            return;
+        }
+        // Otherwise the next Space or Enter would go to the sidebar.
+        window.focus(&self.focus, cx);
+        match (key, grade) {
+            ("enter", _) => self.retire(cx),
+            ("escape", _) => self.cancel_retire(cx),
+            _ if self.confirming => {}
+            ("space", _) => self.flip(cx),
+            (_, Some(button)) => self.grade(button.grade, cx),
+            _ => self.ask_to_retire(cx),
+        }
     }
 }
 
@@ -205,7 +280,6 @@ impl Render for Vocab {
             .aria_label("Vocab")
             .test_support()
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::on_key_down))
             .size_full()
             .p_6()
             .flex()
@@ -216,7 +290,7 @@ impl Render for Vocab {
             return view.child(message(
                 "open-error",
                 "Can't open your cards",
-                format!("{error:#}\n\nReopen translat-ed to try again."),
+                format!("{}\n\nReopen translat-ed to try again.", explain(error)),
                 cx,
             ));
         }
@@ -234,7 +308,8 @@ impl Render for Vocab {
                 key_button("retire", "I already know this", "K")
                     .ghost()
                     .small()
-                    .on_click(cx.listener(|this, _, _, cx| this.retire(cx))),
+                    .disabled(self.confirming)
+                    .on_click(on_first_click(Self::ask_to_retire, cx)),
             ),
         )
         .child(self.render_card(word, cx))
@@ -334,8 +409,40 @@ fn message(
                 .max_w(px(560.))
                 .text_center()
                 .text_color(cx.theme().muted_foreground)
-                .child(body),
+                .child(body.clone()),
         )
+        .when(body.contains(FETCH_COMMAND), |message| {
+            message.child(
+                Clipboard::new("copy-command")
+                    .label("Copy command")
+                    .value(FETCH_COMMAND),
+            )
+        })
+}
+
+/// Ignores the rest of a double-click, which may land on a button that has just appeared.
+fn on_first_click(
+    act: impl Fn(&mut Vocab, &mut Context<Vocab>) + 'static,
+    cx: &mut Context<Vocab>,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    cx.listener(move |this, event: &ClickEvent, _, cx| {
+        if event.click_count() == 1 {
+            act(this, cx);
+        }
+    })
+}
+
+/// The error and its causes, each said once.
+fn explain(error: &Error) -> String {
+    let mut causes = Vec::new();
+    for cause in error.chain() {
+        causes.push(cause.to_string());
+        // SQLite errors already include their cause.
+        if cause.is::<rusqlite::Error>() {
+            break;
+        }
+    }
+    causes.join(": ")
 }
 
 /// Not a Tab stop, because Space would then press the button as well as flip the card.

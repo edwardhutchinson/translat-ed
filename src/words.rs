@@ -9,6 +9,9 @@ use std::{
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
+/// Downloads the word list, when run in the repo.
+pub const FETCH_COMMAND: &str = "python3 scripts/fetch_words.py";
+
 const WORD_FIXES: &str = include_str!("../data/word-fixes.csv");
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -60,12 +63,20 @@ pub fn load(data_dir: &Path) -> Result<Vec<Word>> {
     let path = data_dir.join("words.csv");
     let file = match File::open(&path) {
         Err(error) if error.kind() == ErrorKind::NotFound => bail!(
-            "No word list at {}. To fetch it, run this in the translat-ed repo:\npython3 scripts/fetch_words.py",
+            "No word list at {}. To fetch it, run this in the translat-ed repo:\n{FETCH_COMMAND}",
             path.display()
         ),
         file => file.with_context(|| format!("Can't open {}", path.display()))?,
     };
-    read(file, WORD_FIXES.as_bytes()).with_context(|| format!("Can't read {}", path.display()))
+    let words = read(file, WORD_FIXES.as_bytes())
+        .with_context(|| format!("Can't read {}", path.display()))?;
+    if words.iter().all(|word| word.english.is_none()) {
+        bail!(
+            "The word list at {} is empty. To fetch it again, run this in the translat-ed repo:\n{FETCH_COMMAND}",
+            path.display()
+        );
+    }
+    Ok(words)
 }
 
 /// Reads words in rank order. Equal ranks keep their order in the file.

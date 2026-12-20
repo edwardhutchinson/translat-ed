@@ -7,7 +7,7 @@ use std::{
     path::Path,
 };
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 
 use crate::words::Word;
@@ -54,12 +54,13 @@ impl Deck {
     ) -> Result<Self> {
         words.retain(|word| word.english.is_some());
         let store = Store::open(&data_dir.join("progress.db"))?;
+        let unreadable = "Can't read your progress";
         Ok(Self {
             words,
             clock: Box::new(clock),
-            cards: store.cards()?,
-            retired: store.retired()?,
-            last_graded: store.last_graded()?,
+            cards: store.cards().context(unreadable)?,
+            retired: store.retired().context(unreadable)?,
+            last_graded: store.last_graded().context(unreadable)?,
             store,
         })
     }

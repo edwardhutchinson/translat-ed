@@ -3,7 +3,7 @@ mod support;
 use chrono::TimeDelta;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, MouseButton, TestAppContext, Window, point, px,
-    test::{TestEventExt, TestQueryExt, TestWindowExt},
+    test::{ClickOptions, TestEventExt, TestQueryExt, TestWindowExt},
 };
 use rusqlite::Connection;
 use support::{Clock, WORDS, clock, vocab, words};
@@ -43,6 +43,12 @@ impl Session {
         Connection::open(self.dir.path().join("progress.db")).unwrap()
     }
 
+    fn retired(&self) -> i64 {
+        self.database()
+            .query_row("SELECT count(*) FROM retired", [], |row| row.get(0))
+            .unwrap()
+    }
+
     /// Every saved review as word and grade, oldest first.
     fn reviews(&self) -> Vec<(String, i64)> {
         self.database()
@@ -59,6 +65,11 @@ fn text(window: &Window, id: &'static str) -> String {
     let field = window.find(id);
     assert!(field.visible(), "{id} is hidden");
     field.label().unwrap().to_owned()
+}
+
+fn remove(window: &mut Window, cx: &mut App) {
+    window.press("k", cx);
+    window.press("enter", cx);
 }
 
 fn absent(window: &Window, ids: &[&'static str]) {
@@ -141,6 +152,10 @@ async fn buttons_do_the_same_and_the_keys_still_work_after(cx: &mut TestAppConte
         }
         assert_eq!(text(window, "word"), "Milch");
         window.click("retire", cx);
+        window.click("confirm-cancel", cx);
+        assert_eq!(text(window, "word"), "Milch");
+        window.click("retire", cx);
+        window.click("confirm-remove", cx);
         assert_eq!(text(window, "word"), "Hund");
         window.press("space", cx);
         window.press("3", cx);
@@ -185,6 +200,9 @@ async fn holding_a_key_acts_once(cx: &mut TestAppContext) {
         hold("3", window, cx);
         assert_eq!(text(window, "word"), "Tür");
         hold("k", window, cx);
+        window.key_down("enter", true, cx);
+        assert_eq!(text(window, "word"), "Tür");
+        hold("enter", window, cx);
         assert_eq!(text(window, "word"), "Mädchen");
     });
     assert_eq!(session.reviews().len(), 1);
@@ -202,22 +220,22 @@ async fn shortcuts_with_modifiers_are_left_alone(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn k_retires_a_word_before_or_after_the_flip(cx: &mut TestAppContext) {
+async fn k_then_enter_removes_a_word_before_or_after_the_flip(cx: &mut TestAppContext) {
     let session = Session::start(cx, WORDS).await;
     session.run(cx, |window, cx| {
-        window.press("k", cx);
+        remove(window, cx);
         assert_eq!(text(window, "word"), "Tür");
         window.press("space", cx);
-        window.press("k", cx);
+        remove(window, cx);
         assert_eq!(text(window, "word"), "Mädchen");
         absent(window, &BACK_ONLY);
 
         for _ in 0..3 {
-            window.press("k", cx);
+            remove(window, cx);
         }
         assert!(text(window, "all-retired").contains("every word"));
         absent(window, &["word", "flip", "retire"]);
-        for key in ["space", "1", "k"] {
+        for key in ["space", "1", "k", "enter"] {
             window.press(key, cx);
         }
         assert!(window.find("all-retired").visible());
@@ -229,7 +247,7 @@ async fn k_retires_a_word_before_or_after_the_flip(cx: &mut TestAppContext) {
 async fn reopening_carries_on(cx: &mut TestAppContext) {
     let session = Session::start(cx, WORDS).await;
     session.run(cx, |window, cx| {
-        window.press("k", cx);
+        remove(window, cx);
         window.press("space", cx);
         window.press("1", cx);
         assert_eq!(text(window, "word"), "Mädchen");
@@ -265,7 +283,7 @@ async fn missing_fields_leave_no_gaps(cx: &mut TestAppContext) {
     let session = Session::start(cx, WORDS).await;
     session.run(cx, |window, cx| {
         for _ in 0..3 {
-            window.press("k", cx);
+            remove(window, cx);
         }
         for (word, article) in [("oft", None), ("Milch", Some("die"))] {
             window.press("space", cx);
@@ -295,9 +313,14 @@ async fn a_failed_save_keeps_the_card_and_says_so(cx: &mut TestAppContext) {
     rename("reviews", "reviews_gone");
     rename("retired", "retired_gone");
     session.run(cx, |window, cx| {
-        window.press("k", cx);
-        assert!(text(window, "save-error").contains("retired"));
+        remove(window, cx);
+        assert_eq!(
+            text(window, "save-error"),
+            "Not saved, please try again. (no such table: retired)"
+        );
+        window.press("escape", cx);
         assert_eq!(text(window, "word"), "Hund");
+        absent(window, &["save-error"]);
 
         window.press("space", cx);
         window.press("3", cx);
@@ -323,6 +346,11 @@ async fn a_missing_word_list_shows_how_to_fetch_it(cx: &mut TestAppContext) {
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert!(text(window, "open-error").contains("python3 scripts/fetch_words.py"));
+        window.click("copy-command", cx);
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().unwrap(),
+            "python3 scripts/fetch_words.py"
+        );
         for key in ["space", "1", "k"] {
             window.press(key, cx);
         }
@@ -341,6 +369,7 @@ async fn broken_progress_is_shown_and_left_alone(cx: &mut TestAppContext) {
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert!(text(window, "open-error").contains("Can't open progress"));
+        absent(window, &["copy-command"]);
     })
     .unwrap();
     assert_eq!(
@@ -374,4 +403,150 @@ async fn keys_work_after_clicking_around(cx: &mut TestAppContext) {
         }
         assert_eq!(text(window, "word"), "oft");
     });
+}
+
+#[gpui_kit::test]
+async fn removing_a_word_asks_first(cx: &mut TestAppContext) {
+    let session = Session::start(cx, WORDS).await;
+    session.run(cx, |window, cx| {
+        for flipped in [false, true] {
+            if flipped {
+                window.press("space", cx);
+            }
+            let word = window.find("word").bounds();
+            window.press("k", cx);
+            assert_eq!(text(window, "confirm"), "Remove this word for good?");
+            assert_eq!(window.find("word").bounds(), word, "the word moved");
+            absent(window, &["flip", "grade-good"]);
+
+            for key in ["k", "space", "1", "2", "3", "4"] {
+                window.press(key, cx);
+                assert_eq!(text(window, "word"), "Hund");
+                assert_eq!(window.try_find("translation").is_some(), flipped);
+                assert!(
+                    window.find("confirm").visible(),
+                    "{key} closed the question"
+                );
+            }
+
+            window.press("escape", cx);
+            absent(window, &["confirm", "confirm-remove", "confirm-cancel"]);
+            assert_eq!(text(window, "word"), "Hund");
+            assert_eq!(window.try_find("translation").is_some(), flipped);
+        }
+        window.press("enter", cx);
+        assert_eq!(text(window, "word"), "Hund");
+    });
+    assert_eq!(session.reviews(), []);
+    assert_eq!(session.retired(), 0);
+}
+
+#[gpui_kit::test]
+async fn double_clicks_act_once(cx: &mut TestAppContext) {
+    let session = Session::start(cx, WORDS).await;
+    session.run(cx, |window, cx| {
+        // Off centre, because the centre of "Show answer" is between two grades.
+        let twice = || {
+            ClickOptions::new()
+                .with_count(2)
+                .with_offset(point(px(20.), px(16.)))
+        };
+        for grade in ["grade-again", "grade-hard", "grade-good", "grade-easy"] {
+            let word = text(window, "word");
+            window.click_with_options("flip", twice(), cx);
+            assert_eq!(text(window, "word"), word);
+            assert!(window.find("translation").visible());
+            window.click_with_options(grade, twice(), cx);
+            assert_ne!(text(window, "word"), word);
+            absent(window, &BACK_ONLY);
+        }
+
+        window.double_click("retire", cx);
+        assert!(window.find("confirm").visible());
+        window.double_click("confirm-cancel", cx);
+        assert_eq!(text(window, "word"), "Milch");
+        absent(window, &BACK_ONLY);
+        window.click("retire", cx);
+        window.double_click("confirm-remove", cx);
+        assert_eq!(text(window, "word"), "Hund");
+        absent(window, &BACK_ONLY);
+    });
+    assert_eq!(session.reviews().len(), 4);
+    assert_eq!(session.retired(), 1);
+}
+
+#[gpui_kit::test]
+async fn card_keys_work_while_the_sidebar_has_focus(cx: &mut TestAppContext) {
+    let session = Session::start(cx, WORDS).await;
+    session.run(cx, |window, cx| {
+        let tab_to_sidebar = |window: &mut Window, cx: &mut App| {
+            window.press("tab", cx);
+            assert_eq!(window.find("vocab").focused(), Some(false));
+        };
+        window.press("space", cx);
+        tab_to_sidebar(window, cx);
+        window.press("3", cx);
+        assert_eq!(text(window, "word"), "Tür");
+
+        tab_to_sidebar(window, cx);
+        remove(window, cx);
+        assert_eq!(text(window, "word"), "Mädchen");
+
+        // Space and Enter belong to the sidebar, which hands focus back.
+        for key in ["space", "enter"] {
+            tab_to_sidebar(window, cx);
+            window.press(key, cx);
+            absent(window, &BACK_ONLY);
+            assert_eq!(window.find("vocab").focused(), Some(true));
+        }
+
+        window.press("k", cx);
+        tab_to_sidebar(window, cx);
+        window.press("enter", cx);
+        assert_eq!(text(window, "word"), "Mädchen");
+        tab_to_sidebar(window, cx);
+        window.press("escape", cx);
+        absent(window, &["confirm"]);
+    });
+    assert_eq!(session.reviews().len(), 1);
+    assert_eq!(session.retired(), 1);
+}
+
+#[gpui_kit::test]
+async fn a_locked_database_is_explained_once(cx: &mut TestAppContext) {
+    let session = Session::start(cx, WORDS).await;
+    let database = session.database();
+    database.execute_batch("BEGIN IMMEDIATE").unwrap();
+    session.run(cx, |window, cx| {
+        window.press("space", cx);
+        window.press("3", cx);
+        assert_eq!(
+            text(window, "save-error"),
+            "Not saved, please try again. (database is locked)"
+        );
+        assert_eq!(text(window, "translation"), "dog");
+    });
+}
+
+#[gpui_kit::test]
+async fn a_list_with_no_usable_words_shows_how_to_fetch_it(cx: &mut TestAppContext) {
+    let header = WORDS.lines().next().unwrap();
+    for csv in [
+        String::new(),
+        format!("{header}\n"),
+        format!("{header}\noft,oft,,,,,,1\n"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("words.csv"), &csv).unwrap();
+        let path = dir.path().to_owned();
+        let tool = vocab_tool::tool_with(move || vocab_tool::open_deck(&path));
+        let window = open(cx, tool).await;
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let error = text(window, "open-error");
+            assert!(error.contains("is empty"), "{csv:?}: {error}");
+            assert!(error.contains("python3 scripts/fetch_words.py"), "{error}");
+        })
+        .unwrap();
+    }
 }
