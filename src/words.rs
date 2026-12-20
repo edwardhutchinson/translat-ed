@@ -9,7 +9,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
-const GENDER_FIXES: &str = include_str!("../data/gender-fixes.csv");
+const WORD_FIXES: &str = include_str!("../data/word-fixes.csv");
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Word {
@@ -48,10 +48,11 @@ impl Gender {
 }
 
 #[derive(Deserialize)]
-struct GenderFix {
+struct WordFix {
     id: String,
     word: String,
-    article: Gender,
+    article: Option<Gender>,
+    plural: Option<String>,
 }
 
 /// Loads the word list from the data folder, in rank order.
@@ -64,14 +65,16 @@ pub fn load(data_dir: &Path) -> Result<Vec<Word>> {
         ),
         file => file.with_context(|| format!("Can't open {}", path.display()))?,
     };
-    read(file, GENDER_FIXES.as_bytes()).with_context(|| format!("Can't read {}", path.display()))
+    read(file, WORD_FIXES.as_bytes()).with_context(|| format!("Can't read {}", path.display()))
 }
 
-/// Reads words in rank order, with `fixes` applied. Equal ranks keep their order in the file.
+/// Reads words in rank order. Equal ranks keep their order in the file.
+///
+/// A fix applies when both its ID and word match. Its empty cells change nothing.
 pub fn read(words: impl Read, fixes: impl Read) -> Result<Vec<Word>> {
     let fixes = csv::Reader::from_reader(fixes)
         .into_deserialize()
-        .map(|fix| fix.map(|fix: GenderFix| ((fix.id, fix.word), fix.article)))
+        .map(|fix| fix.map(|fix: WordFix| ((fix.id, fix.word), (fix.article, fix.plural))))
         .collect::<Result<HashMap<_, _>, _>>()?;
 
     let mut ids = HashSet::new();
@@ -81,11 +84,15 @@ pub fn read(words: impl Read, fixes: impl Read) -> Result<Vec<Word>> {
         if !ids.insert(word.id.clone()) {
             bail!("The word ID {} appears twice", word.id);
         }
-        if let Some(&gender) = fixes.get(&(word.id.clone(), word.german.clone())) {
-            word.gender = Some(gender);
+        if let Some((gender, plural)) = fixes.get(&(word.id.clone(), word.german.clone())) {
+            word.gender = gender.or(word.gender);
+            word.plural = plural.clone().or(word.plural);
         }
-        // The list uses dashes both for "same as the singular" and for "no plural".
-        word.plural = word.plural.filter(|plural| plural != "-" && plural != "—");
+        word.plural = match word.plural.as_deref() {
+            Some("—") => None,
+            Some("-") => Some(word.german.clone()),
+            _ => word.plural,
+        };
         list.push(word);
     }
     list.sort_by_key(|word| word.rank);

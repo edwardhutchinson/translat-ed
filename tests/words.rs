@@ -1,9 +1,9 @@
-use std::fs;
+use std::{collections::HashSet, fs};
 
 use translat_ed::words::{self, Gender, Word};
 
 const HEADER: &str = "id,word,article,plural,english,example_de,example_en,rank\n";
-const NO_FIXES: &str = "id,word,article\n";
+const NO_FIXES: &str = "id,word,article,plural\n";
 
 fn read(rows: &str, fixes: &str) -> Vec<Word> {
     words::read(format!("{HEADER}{rows}").as_bytes(), fixes.as_bytes()).unwrap()
@@ -44,28 +44,45 @@ fn keeps_words_with_missing_fields() {
 }
 
 #[test]
-fn a_dash_is_not_a_plural() {
+fn reads_plural_markers() {
     let words = read(
         "x-a,Blorst,das,—,fog,,,1\nx-b,Drumpel,der,-,lump,,,2\n",
         NO_FIXES,
     );
 
     assert_eq!(words[0].plural, None);
-    assert_eq!(words[1].plural, None);
+    assert_eq!(words[1].plural.as_deref(), Some("Drumpel"));
 }
 
 #[test]
-fn fixes_replace_the_article_of_the_matching_word_only() {
+fn fixes_change_only_the_filled_in_fields() {
     let words = read(
-        "x-a,Blorst,das,,fog,,,1\nx-b,Drumpel,das,,lump,,,2\nx-c,Zwirbe,das,,swirl,,,3\n",
-        "id,word,article\nx-a,Blorst,die\nx-c,Andere,der\n",
+        "x-a,Blorst,das,Blorste,fog,,,1\nx-b,Drumpel,,Drumpels,lump,,,2\nx-c,Zwirbe,die,-,swirl,,,3\n",
+        "id,word,article,plural\nx-a,Blorst,,Blörste\nx-b,Drumpel,der,\nx-c,Zwirbe,das,—\n",
     );
 
-    let genders: Vec<_> = words.iter().map(|word| word.gender).collect();
+    let fixed: Vec<_> = words
+        .iter()
+        .map(|word| (word.gender, word.plural.as_deref()))
+        .collect();
     assert_eq!(
-        genders,
-        [Some(Gender::Die), Some(Gender::Das), Some(Gender::Das)]
+        fixed,
+        [
+            (Some(Gender::Das), Some("Blörste")),
+            (Some(Gender::Der), Some("Drumpels")),
+            (Some(Gender::Das), None),
+        ]
     );
+}
+
+#[test]
+fn fixes_need_both_the_id_and_the_word_to_match() {
+    let words = read(
+        "x-a,Blorst,das,,fog,,,1\n",
+        "id,word,article,plural\nx-a,Andere,der,\nx-b,Blorst,die,\n",
+    );
+
+    assert_eq!(words[0].gender, Some(Gender::Das));
 }
 
 #[test]
@@ -121,12 +138,21 @@ fn real_list() {
     assert_eq!(words.len(), 5009);
     assert_eq!(words[0].id, "a1-der");
 
-    let fixes = include_str!("../data/gender-fixes.csv");
-    for line in fixes.lines().skip(1) {
-        let [id, german, article] = line.split(',').collect::<Vec<_>>()[..] else {
-            panic!("bad fix: {line}");
-        };
-        assert_eq!(word(id).german, german);
-        assert_eq!(word(id).gender.unwrap().article(), article, "{german}");
+    let mut fixed = HashSet::new();
+    let mut fixes = csv::Reader::from_path("data/word-fixes.csv").unwrap();
+    for fix in fixes.deserialize() {
+        let (id, german, article, plural): (String, String, String, String) = fix.unwrap();
+        let word = words
+            .iter()
+            .find(|word| word.id == id && word.german == german)
+            .unwrap_or_else(|| panic!("the fix for {id} ({german}) matches no word"));
+        if !article.is_empty() {
+            assert_eq!(word.gender.unwrap().article(), article, "{german}");
+        }
+        if !plural.is_empty() {
+            let expected = (plural != "—").then_some(plural);
+            assert_eq!(word.plural, expected, "{german}");
+        }
+        assert!(fixed.insert(id), "{german} has two fixes");
     }
 }
