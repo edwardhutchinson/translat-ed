@@ -15,6 +15,7 @@ A personal macOS app for learning German, written in Rust. The first tool is Voc
 - `scripts/fetch_words.py`: downloads the list to the data folder, `translat_ed::data_dir()`.
 - `src/translate.rs`: the Translate tool. `translate/pane.rs` holds the output state, with no GPUI. `src/translator.rs` is the `Translator` trait, and `translator/apple.rs` the Apple provider.
 - `src/bridge.rs` and `swift/`: the Swift bridge to Apple's frameworks. `build.rs` compiles every file in `swift/`. Add new frameworks to its link list.
+- `src/ocr.rs`: the `Ocr` trait, Apple Vision, and `reflow` for wrapped lines. `Translate::translate_image` runs the screenshot flow from image bytes.
 - `src/ui.rs`: view helpers both tools share.
 - `tests/`: headless UI tests and screenshots.
 
