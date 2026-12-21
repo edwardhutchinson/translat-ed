@@ -1,5 +1,5 @@
 //! Capture part of the screen from any app with a system-wide hotkey, and translate it.
-use std::{fs, path::PathBuf, process::Command, sync::OnceLock};
+use std::{fs, io::ErrorKind, path::PathBuf, process::Command, sync::OnceLock};
 
 use anyhow::{Context as _, Result};
 use futures::{
@@ -31,21 +31,20 @@ pub enum Capture {
 
 /// Shows a capture in Translate and brings the app forward. A cancelled capture changes nothing.
 pub fn show(capture: Capture, shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
-    if capture == Capture::Cancelled {
-        return;
-    }
+    let image = match capture {
+        Capture::Cancelled => return,
+        Capture::Image(image) => Ok(image),
+        Capture::NoPermission => Err(NO_PERMISSION.to_owned()),
+        Capture::Failed(error) => Err(format!("Couldn't capture the screen: {error}")),
+    };
     let Some(translate) = shell.show_tool::<Translate>(window, cx) else {
         return;
     };
     cx.activate(true);
     window.activate_window();
-    translate.update(cx, |translate, cx| match capture {
-        Capture::Image(image) => translate.translate_image(image, window, cx),
-        Capture::NoPermission => translate.show_error(NO_PERMISSION, cx),
-        Capture::Failed(error) => {
-            translate.show_error(&format!("Couldn't capture the screen: {error}"), cx)
-        }
-        Capture::Cancelled => {}
+    translate.update(cx, |translate, cx| match image {
+        Ok(image) => translate.translate_image(image, window, cx),
+        Err(message) => translate.show_error(&message, cx),
     });
 }
 
@@ -106,21 +105,40 @@ fn pick_region() -> Capture {
     let picked = Command::new("/usr/sbin/screencapture")
         .args(["-i", "-t", "png"])
         .arg(&file)
-        .status();
-    if let Err(error) = picked {
-        return Capture::Failed(error.to_string());
-    }
-    // Esc leaves no file.
-    match fs::read(&file) {
+        .output();
+    let picked = match picked {
+        Ok(picked) => picked,
+        Err(error) => return Capture::Failed(error.to_string()),
+    };
+    let image = match fs::read(&file) {
         Ok(image) => {
             fs::remove_file(&file).ok();
-            if image.is_empty() {
-                Capture::Cancelled
-            } else {
-                Capture::Image(image)
-            }
+            Some(image)
         }
-        Err(_) => Capture::Cancelled,
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        Err(error) => return Capture::Failed(error.to_string()),
+    };
+    capture_outcome(
+        picked.status.code(),
+        &String::from_utf8_lossy(&picked.stderr),
+        image,
+    )
+}
+
+/// What a run of `screencapture -i` gave: its exit code (none if a signal stopped it), what it
+/// printed to stderr, and the image it wrote, if any.
+pub fn capture_outcome(exit_code: Option<i32>, stderr: &str, image: Option<Vec<u8>>) -> Capture {
+    if let Some(image) = image.filter(|image| !image.is_empty()) {
+        return Capture::Image(image);
+    }
+    // Esc and real failures can both exit with 1. Only failures say why.
+    let stderr = stderr.trim();
+    if !stderr.is_empty() {
+        return Capture::Failed(stderr.to_owned());
+    }
+    match exit_code {
+        Some(_) => Capture::Cancelled,
+        None => Capture::Failed("screencapture was stopped".into()),
     }
 }
 

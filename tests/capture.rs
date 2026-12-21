@@ -2,11 +2,8 @@ mod support;
 
 use std::sync::Arc;
 
-use gpui_kit::{
-    AnyWindowHandle, App, AppContext, Entity, TestAppContext, Window,
-    test::{TestQueryExt, TestWindowExt},
-};
-use support::{ENGLISH, FakeOcr, FakeTranslator, GERMAN, GERMAN_IMAGE};
+use gpui_kit::{AnyWindowHandle, App, Entity, TestAppContext, Window, test::TestWindowExt};
+use support::{ENGLISH, FakeOcr, FakeTranslator, GERMAN, GERMAN_IMAGE, input, text};
 use translat_ed::{
     capture::{self, Capture, NO_PERMISSION},
     shell::Shell,
@@ -45,11 +42,7 @@ impl Session {
     }
 
     fn run<T>(&self, cx: &mut TestAppContext, test: impl FnOnce(&mut Window, &mut App) -> T) -> T {
-        cx.update_window(self.window, |_, window, cx| {
-            window.render_frame(cx);
-            test(window, cx)
-        })
-        .unwrap()
+        support::run(cx, self.window, test)
     }
 
     fn capture(&self, cx: &mut TestAppContext, result: Capture) {
@@ -65,12 +58,6 @@ impl Session {
     }
 }
 
-fn label(window: &Window, id: &'static str) -> String {
-    let field = window.find(id);
-    assert!(field.visible(), "{id} is hidden");
-    field.label().unwrap().to_owned()
-}
-
 #[gpui_kit::test]
 async fn a_capture_shows_its_german_and_english_in_translate(cx: &mut TestAppContext) {
     let session = Session::start(cx).await;
@@ -78,10 +65,9 @@ async fn a_capture_shows_its_german_and_english_in_translate(cx: &mut TestAppCon
     session.capture(cx, Capture::Image(GERMAN_IMAGE.to_vec()));
     assert_eq!(session.selected(cx), "Translate");
     session.run(cx, |window, _| {
-        let input = window.find_by_label("Text to translate");
-        assert_eq!(input.value().unwrap(), GERMAN);
-        assert_eq!(label(window, "output"), ENGLISH);
-        assert_eq!(label(window, "direction"), "DE → EN");
+        assert_eq!(input(window), GERMAN);
+        assert_eq!(text(window, "output"), ENGLISH);
+        assert_eq!(text(window, "direction"), "DE → EN");
     });
     assert_eq!(*session.ocr.calls.lock().unwrap(), [GERMAN_IMAGE.to_vec()]);
 }
@@ -104,7 +90,7 @@ async fn missing_permission_explains_how_to_grant_it(cx: &mut TestAppContext) {
     session.capture(cx, Capture::NoPermission);
     assert_eq!(session.selected(cx), "Translate");
     session.run(cx, |window, _| {
-        assert_eq!(label(window, "error"), NO_PERMISSION);
+        assert_eq!(text(window, "error"), NO_PERMISSION);
     });
     assert!(session.ocr.calls.lock().unwrap().is_empty());
 }
@@ -116,7 +102,7 @@ async fn a_failed_capture_says_why(cx: &mut TestAppContext) {
     assert_eq!(session.selected(cx), "Translate");
     session.run(cx, |window, _| {
         assert_eq!(
-            label(window, "error"),
+            text(window, "error"),
             "Couldn't capture the screen: screencapture broke"
         );
     });
@@ -128,4 +114,39 @@ fn the_hotkey_maps_to_carbon_codes() {
     assert_eq!(capture::carbon_hotkey(capture::HOTKEY), Some((17, 0x1900)));
     assert_eq!(capture::carbon_hotkey("shift-cmd-a"), Some((0, 0x300)));
     assert_eq!(capture::carbon_hotkey("cmd-f13"), None);
+}
+
+#[test]
+fn a_picked_region_is_the_image() {
+    let picked = capture::capture_outcome(Some(0), "", Some(b"png".to_vec()));
+    assert_eq!(picked, Capture::Image(b"png".to_vec()));
+}
+
+#[test]
+fn esc_leaves_no_file_and_says_nothing() {
+    assert_eq!(
+        capture::capture_outcome(Some(0), "", None),
+        Capture::Cancelled
+    );
+    assert_eq!(
+        capture::capture_outcome(Some(1), "\n", None),
+        Capture::Cancelled
+    );
+    let empty = Some(Vec::new());
+    assert_eq!(
+        capture::capture_outcome(Some(1), "", empty),
+        Capture::Cancelled
+    );
+}
+
+#[test]
+fn a_failure_says_why() {
+    // What screencapture prints when it can't save.
+    let failed = capture::capture_outcome(Some(1), "could not create image from display\n", None);
+    assert_eq!(
+        failed,
+        Capture::Failed("could not create image from display".into())
+    );
+    let stopped = capture::capture_outcome(None, "", None);
+    assert_eq!(stopped, Capture::Failed("screencapture was stopped".into()));
 }

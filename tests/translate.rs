@@ -3,10 +3,10 @@ mod support;
 use std::sync::Arc;
 
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, ClipboardItem, Image, ImageFormat, TestAppContext, Window,
-    test::{TestQueryExt, TestWindowExt},
+    AnyWindowHandle, App, ClipboardItem, Image, ImageFormat, TestAppContext, Window,
+    test::TestWindowExt,
 };
-use support::{BLANK_IMAGE, ENGLISH, FakeOcr, FakeTranslator, GERMAN, GERMAN_IMAGE};
+use support::{BLANK_IMAGE, ENGLISH, FakeOcr, FakeTranslator, GERMAN, GERMAN_IMAGE, input, text};
 use translat_ed::translator::{Direction, Language};
 
 struct Session {
@@ -34,11 +34,7 @@ impl Session {
     }
 
     fn run<T>(&self, cx: &mut TestAppContext, test: impl FnOnce(&mut Window, &mut App) -> T) -> T {
-        cx.update_window(self.window, |_, window, cx| {
-            window.render_frame(cx);
-            test(window, cx)
-        })
-        .unwrap()
+        support::run(cx, self.window, test)
     }
 
     /// Types the text, starts translating and waits for the result.
@@ -64,20 +60,6 @@ impl Session {
             .map(|(_, direction)| direction.clone())
             .collect()
     }
-}
-
-fn text(window: &Window, id: &'static str) -> String {
-    let field = window.find(id);
-    assert!(field.visible(), "{id} is hidden");
-    field.label().unwrap().to_owned()
-}
-
-fn input(window: &Window) -> String {
-    window
-        .find_by_label("Text to translate")
-        .value()
-        .unwrap()
-        .to_owned()
 }
 
 #[gpui_kit::test]

@@ -1,9 +1,13 @@
-//! Made-up words, a Vocab tool that keeps its progress in a given folder, and fake translator
-//! and OCR providers.
+//! Made-up words, a Vocab tool that keeps its progress in a given folder, fake translator
+//! and OCR providers, and helpers for driving a window.
 #![allow(dead_code)]
 use std::{cell::Cell, path::Path, rc::Rc};
 
 use chrono::{DateTime, Utc};
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext, TestAppContext, Window,
+    test::{TestQueryExt, TestWindowExt},
+};
 use translat_ed::{
     deck::Deck,
     ocr::Ocr,
@@ -108,4 +112,33 @@ pub fn translate_with(
     ocr: &std::sync::Arc<FakeOcr>,
 ) -> Tool {
     translat_ed::translate::tool_with(translator.clone(), ocr.clone())
+}
+
+/// Renders the window, then runs the test in it.
+pub fn run<T>(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    test: impl FnOnce(&mut Window, &mut App) -> T,
+) -> T {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        test(window, cx)
+    })
+    .unwrap()
+}
+
+/// The label of a visible element.
+pub fn text(window: &Window, id: &'static str) -> String {
+    let field = window.find(id);
+    assert!(field.visible(), "{id} is hidden");
+    field.label().unwrap().to_owned()
+}
+
+/// What's in Translate's text box.
+pub fn input(window: &Window) -> String {
+    window
+        .find_by_label("Text to translate")
+        .value()
+        .unwrap()
+        .to_owned()
 }
