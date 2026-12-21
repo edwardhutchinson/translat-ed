@@ -12,7 +12,7 @@ use gpui_kit::{
     platform, px, size,
     test::{TestQueryExt, TestWindowExt},
 };
-use support::{clock, vocab, words};
+use support::{FakeTranslator, GERMAN, clock, translate, vocab, words};
 use translat_ed::{
     deck::{Deck, Direction::GermanToEnglish, Grade::Good, UNLOCK_GAP},
     tool::Tool,
@@ -107,7 +107,7 @@ fn main() {
             }
             vocab(dir, words.clone(), &clock())
         };
-        screenshot(name, tool, window_size, |_| {}, keys);
+        screenshot(name, tool, window_size, |_| {}, &presses(keys));
     }
 
     let tool = |dir: &Path| vocab(dir, words(&format!("{HEADER}{DER}\n")), &clock());
@@ -120,13 +120,50 @@ fn main() {
             )
             .unwrap()
     };
-    screenshot("save-error", tool, SMALLEST, break_saving, &["space", "3"]);
+    screenshot(
+        "save-error",
+        tool,
+        SMALLEST,
+        break_saving,
+        &presses(&["space", "3"]),
+    );
 
     let tool = |dir: &Path| {
         let missing = dir.join("translat-ed");
         tool_with(move || open_deck(&missing))
     };
     screenshot("no-word-list", tool, SMALLEST, |_| {}, &[]);
+
+    let translator = Arc::new(FakeTranslator::default());
+    let tool = |_: &Path| translate(&translator);
+    let translating = [Type(GERMAN), Press("cmd-enter")];
+    let translated = [Type(GERMAN), Press("cmd-enter"), Wait];
+    screenshot("translate-empty", tool, DEFAULT, |_| {}, &[]);
+    screenshot("translate-translating", tool, DEFAULT, |_| {}, &translating);
+    screenshot("translate-result", tool, DEFAULT, |_| {}, &translated);
+    screenshot(
+        "translate-result-small",
+        tool,
+        SMALLEST,
+        |_| {},
+        &translated,
+    );
+    let missing_packs = [Type("Fehlt"), Press("cmd-enter"), Wait];
+    screenshot("translate-error", tool, DEFAULT, |_| {}, &missing_packs);
+}
+
+/// Something to do in the window before the screenshot.
+#[derive(Clone, Copy)]
+enum Step {
+    Press(&'static str),
+    Type(&'static str),
+    /// Lets background work, like a translation, finish.
+    Wait,
+}
+use Step::*;
+
+fn presses(keys: &[&'static str]) -> Vec<Step> {
+    keys.iter().map(|key| Press(key)).collect()
 }
 
 /// Passes the first word a week apart, then removes the others.
@@ -150,7 +187,7 @@ fn screenshot(
     tool: impl Fn(&Path) -> Tool,
     (width, height): (f32, f32),
     before_keys: impl Fn(&Path),
-    keys: &[&str],
+    steps: &[Step],
 ) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/screenshots");
     std::fs::create_dir_all(&dir).unwrap();
@@ -174,10 +211,25 @@ fn screenshot(
         cx.update_window(window, |_, window, cx| {
             window.resize(window_size);
             window.bounds_changed(cx);
-            window.render_frame(cx);
-            for key in keys {
-                window.press(key, cx);
+        })
+        .unwrap();
+        for &step in steps {
+            if let Wait = step {
+                cx.run_until_parked();
+                continue;
             }
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                match step {
+                    Press(key) => window.press(key, cx),
+                    Type(text) => window.input(text, cx),
+                    Wait => {}
+                }
+            })
+            .unwrap();
+        }
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
             check_everything_fits(name, window, window_size);
         })
         .unwrap();

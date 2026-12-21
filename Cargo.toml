@@ -23,3 +23,8 @@ tempfile = "3.27.0"
 [[test]]
 name = "screenshots"
 harness = false
+
+# Apple's translator needs the main thread's run loop.
+[[test]]
+name = "apple"
+harness = false

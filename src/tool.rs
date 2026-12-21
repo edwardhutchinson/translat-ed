@@ -5,7 +5,7 @@ use gpui_kit::{
     component::IconName,
 };
 
-use crate::vocab;
+use crate::{translate, vocab};
 
 type Build = dyn Fn(&mut Window, &mut App) -> OpenTool;
 type OnKey = dyn Fn(&KeyDownEvent, &mut Window, &mut App);
@@ -64,5 +64,5 @@ impl Tool {
 
 /// Every tool in sidebar order. The first one opens on launch.
 pub fn all() -> Vec<Tool> {
-    vec![vocab::tool()]
+    vec![vocab::tool(), translate::tool()]
 }

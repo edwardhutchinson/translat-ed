@@ -10,7 +10,8 @@
 Rust app for macOS, built with GPUI through `gpui-kit`. Verify every change yourself, end to end, before calling it done. Show the user PNGs when a screen's look changes: they review looks, you own function.
 
 - **Checks**: `cargo fmt`, `cargo clippy --all-targets --all-features`, `cargo test`.
-- **UI tests** (`tests/shell.rs`, `tests/vocab.rs`, shared helpers in `tests/support/`): press keys and click in a headless window, then assert on state.
+- **UI tests** (`tests/shell.rs`, `tests/vocab.rs`, `tests/translate.rs`, shared helpers in `tests/support/`): press keys and click in a headless window, then assert on state.
+- **Apple bridge** (`swift/`, built by `build.rs`): Swift code for Apple's Swift-only frameworks, called through `src/bridge.rs`. Apple's translator waits on the main thread, so `tests/apple.rs` runs there.
 - **Screenshots** (`tests/screenshots.rs`): `cargo test --test screenshots` writes PNGs to `target/screenshots/`. Open and look at them. Add each new screen here. Call `render_frame` before capturing, or you get the previous frame.
 - **Real app**: send one command per line, get one JSON reply each. Use absolute paths.
 
