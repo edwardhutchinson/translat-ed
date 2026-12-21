@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 
 unsafe extern "C" {
     fn bridge_free(pointer: *mut c_char);
-    fn bridge_detect_language(text: *const c_char) -> *mut c_char;
+    fn bridge_language_guesses(text: *const c_char, german_or_english: bool) -> *mut c_char;
     fn bridge_translate(
         text: *const c_char,
         from: *const c_char,
@@ -23,10 +23,19 @@ pub enum TranslateStatus {
     Failed,
 }
 
-/// The main language of the text as a BCP 47 code like "de", if Apple can tell.
-pub fn detect_language(text: &str) -> Result<Option<String>> {
+/// Likely languages of the text as BCP 47 codes like "de", with their probability, most likely
+/// first. With `german_or_english`, Apple picks between only those two.
+pub fn language_guesses(text: &str, german_or_english: bool) -> Result<Vec<(String, f64)>> {
     let text = c_string(text)?;
-    Ok(unsafe { take(bridge_detect_language(text.as_ptr())) })
+    let lines = unsafe { take(bridge_language_guesses(text.as_ptr(), german_or_english)) }
+        .unwrap_or_default();
+    Ok(lines
+        .lines()
+        .filter_map(|line| {
+            let (code, probability) = line.split_once(' ')?;
+            Some((code.to_owned(), probability.parse().ok()?))
+        })
+        .collect())
 }
 
 /// Translates on device. The text is the translation when `Ok`, and an error message otherwise.

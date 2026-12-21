@@ -23,6 +23,7 @@ use crate::{
     data_dir,
     deck::{Deck, Direction, Flashcard, Grade},
     tool::{Tool, ToolView},
+    ui::{field, on_first_click},
     words::{self, FETCH_COMMAND, Gender, Word},
 };
 use study::Study;
@@ -184,22 +185,21 @@ impl Vocab {
                 .child(
                     key_button("confirm-remove", "Remove", "Enter")
                         .danger()
-                        .on_click(on_first_click(Study::retire, cx)),
+                        .on_click(study_click(Study::retire, cx)),
                 )
                 .child(
                     key_button("confirm-cancel", "Cancel", "Esc")
-                        .on_click(on_first_click(Study::cancel_retire, cx)),
+                        .on_click(study_click(Study::cancel_retire, cx)),
                 );
         }
         if !study.flipped() {
             return controls.child(
-                key_button("flip", "Show answer", "Space")
-                    .on_click(on_first_click(Study::flip, cx)),
+                key_button("flip", "Show answer", "Space").on_click(study_click(Study::flip, cx)),
             );
         }
         controls.children(GRADES.map(|button| {
             key_button(button.id, button.label, button.key)
-                .on_click(on_first_click(move |study| study.grade(button.grade), cx))
+                .on_click(study_click(move |study| study.grade(button.grade), cx))
         }))
     }
 }
@@ -287,7 +287,7 @@ impl Render for Vocab {
                     .ghost()
                     .small()
                     .disabled(study.confirming())
-                    .on_click(on_first_click(Study::ask_to_retire, cx)),
+                    .on_click(study_click(Study::ask_to_retire, cx)),
             ),
         )
         .child(self.render_card(card, study.flipped(), cx))
@@ -351,20 +351,6 @@ fn render_details(word: &Word, cx: &App) -> impl IntoElement {
         )
 }
 
-/// A piece of text that tests and screen readers can find.
-fn field(
-    id: &'static str,
-    text: impl Into<SharedString>,
-) -> impl IntoElement + StatefulInteractiveElement + Styled {
-    let text = text.into();
-    div()
-        .id(id)
-        .role(Role::Label)
-        .aria_label(text.clone())
-        .test_support()
-        .child(text)
-}
-
 fn message(
     id: &'static str,
     title: &'static str,
@@ -401,16 +387,12 @@ fn message(
         })
 }
 
-/// Ignores the rest of a double-click, which may land on a button that has just appeared.
-fn on_first_click(
+/// Acts on the study on a first click only.
+fn study_click(
     act: impl Fn(&mut Study) + 'static,
     cx: &mut Context<Vocab>,
 ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
-    cx.listener(move |this, event: &ClickEvent, _, cx| {
-        if event.click_count() == 1 {
-            this.act(&act, cx);
-        }
-    })
+    on_first_click(move |vocab: &mut Vocab, cx| vocab.act(&act, cx), cx)
 }
 
 /// The error and its causes, each said once.

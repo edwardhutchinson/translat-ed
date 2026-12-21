@@ -4,6 +4,7 @@ pub mod shell;
 pub mod tool;
 pub mod translate;
 pub mod translator;
+pub mod ui;
 pub mod vocab;
 pub mod words;
 

@@ -1,12 +1,19 @@
 import NaturalLanguage
 
-/// The main language of the text as a BCP 47 code, or null if it can't tell.
-@_cdecl("bridge_detect_language")
-public func bridgeDetectLanguage(_ text: UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>? {
+/// Likely languages of the text, one "code probability" pair per line, most likely first.
+/// When `german_or_english` is set, only those two are considered.
+@_cdecl("bridge_language_guesses")
+public func bridgeLanguageGuesses(
+    _ text: UnsafePointer<CChar>,
+    _ germanOrEnglish: Bool
+) -> UnsafeMutablePointer<CChar> {
     let recognizer = NLLanguageRecognizer()
-    recognizer.processString(swiftString(text))
-    guard let language = recognizer.dominantLanguage, language != .undetermined else {
-        return nil
+    if germanOrEnglish {
+        recognizer.languageConstraints = [.german, .english]
     }
-    return rustString(language.rawValue)
+    recognizer.processString(swiftString(text))
+    let lines = recognizer.languageHypotheses(withMaximum: 3)
+        .sorted { $0.value > $1.value }
+        .map { "\($0.key.rawValue) \($0.value)" }
+    return rustString(lines.joined(separator: "\n"))
 }

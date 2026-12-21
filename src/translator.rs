@@ -68,6 +68,34 @@ impl Direction {
     }
 }
 
+/// Above this, a language other than German or English is taken at its word.
+const SURE_OF_OTHER: f64 = 0.9;
+/// Short German words often look English too, so English needs a clear lead.
+const SURE_OF_ENGLISH: f64 = 0.65;
+
+/// Picks the text's language from two sets of guesses: one from every language, and one from
+/// German and English only. Short German text is often taken for Swedish or Dutch, so other
+/// languages count only when the guess is sure.
+pub fn pick_language(
+    any: &[(String, f64)],
+    german_or_english: &[(String, f64)],
+) -> Option<Language> {
+    if let Some((code, probability)) = any.first()
+        && *probability >= SURE_OF_OTHER
+    {
+        return Some(Language::new(code.clone()));
+    }
+    let english = german_or_english
+        .iter()
+        .find(|(code, _)| code == "en")
+        .map(|(_, probability)| *probability)?;
+    Some(if english >= SURE_OF_ENGLISH {
+        Language::english()
+    } else {
+        Language::german()
+    })
+}
+
 /// As in "DE → EN".
 impl fmt::Display for Direction {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

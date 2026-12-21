@@ -1,7 +1,7 @@
 use anyhow::anyhow;
 use translat_ed::{
     translate::pane::{Output, Pane},
-    translator::{Direction, Language, Translation},
+    translator::{Direction, Language, Translation, pick_language},
 };
 
 fn de_en() -> Direction {
@@ -65,10 +65,11 @@ fn shows_only_the_latest_result() {
 #[test]
 fn swap_reruns_the_other_way() {
     let mut pane = Pane::default();
-    assert_eq!(pane.swap("Hund"), None, "nothing to swap yet");
+    assert_eq!(pane.swap(), None, "nothing to swap yet");
     let job = pane.start("Hund", None).unwrap();
     pane.finish(job.id, Ok(translation("dog")));
-    let swapped = pane.swap("Hund").unwrap();
+    let swapped = pane.swap().unwrap();
+    assert_eq!(swapped.text, "Hund");
     assert_eq!(swapped.direction, Some(de_en().swapped()));
     assert_eq!(pane.output(), &Output::Translating);
 }
@@ -85,4 +86,36 @@ fn errors_show_with_their_cause() {
         pane.output(),
         &Output::Failed("Translation failed: offline".into())
     );
+}
+
+fn guesses(pairs: &[(&str, f64)]) -> Vec<(String, f64)> {
+    pairs.iter().map(|&(code, p)| (code.into(), p)).collect()
+}
+
+fn pick(any: &[(&str, f64)], german_or_english: &[(&str, f64)]) -> Option<String> {
+    pick_language(&guesses(any), &guesses(german_or_english)).map(|l| l.code().to_owned())
+}
+
+#[test]
+fn short_text_leans_to_german_unless_clearly_english() {
+    // As Apple guesses for "Hund", "Kind", "I love my Hund" and "dog".
+    let hund = pick(&[("sv", 0.26), ("da", 0.21)], &[("de", 0.95), ("en", 0.05)]);
+    assert_eq!(hund.as_deref(), Some("de"));
+    let kind = pick(&[("nl", 0.48), ("en", 0.24)], &[("en", 0.59), ("de", 0.41)]);
+    assert_eq!(kind.as_deref(), Some("de"));
+    let mixed = pick(&[("nb", 0.25), ("en", 0.22)], &[("en", 0.78), ("de", 0.22)]);
+    assert_eq!(mixed.as_deref(), Some("en"));
+    let dog = pick(&[("da", 0.44), ("en", 0.09)], &[("en", 0.95), ("de", 0.05)]);
+    assert_eq!(dog.as_deref(), Some("en"));
+}
+
+#[test]
+fn clear_other_languages_keep_their_language() {
+    let french = pick(&[("fr", 1.0)], &[("en", 0.67), ("de", 0.33)]);
+    assert_eq!(french.as_deref(), Some("fr"));
+}
+
+#[test]
+fn no_guesses_means_unknown() {
+    assert_eq!(pick(&[], &[]), None);
 }

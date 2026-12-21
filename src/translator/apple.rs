@@ -3,7 +3,7 @@ use std::fmt;
 
 use anyhow::{Result, anyhow, bail};
 
-use super::{Direction, Language, Translation, Translator};
+use super::{Direction, Language, Translation, Translator, pick_language};
 use crate::bridge::{self, TranslateStatus};
 
 pub const SETTINGS_PATH: &str =
@@ -28,14 +28,21 @@ impl std::error::Error for NotInstalled {}
 
 pub struct AppleTranslator;
 
+/// The text's language, by Apple's NaturalLanguage, leaning to German and English.
+pub fn detect(text: &str) -> Result<Option<Language>> {
+    let any = bridge::language_guesses(text, false)?;
+    let german_or_english = bridge::language_guesses(text, true)?;
+    Ok(pick_language(&any, &german_or_english))
+}
+
 impl Translator for AppleTranslator {
     fn translate(&self, text: &str, direction: Option<Direction>) -> Result<Translation> {
         let direction = match direction {
             Some(direction) => direction,
             None => {
-                let language = bridge::detect_language(text)?
-                    .ok_or_else(|| anyhow!("Can't tell which language this is."))?;
-                Direction::for_text_in(Language::new(language))
+                let language =
+                    detect(text)?.ok_or_else(|| anyhow!("Can't tell which language this is."))?;
+                Direction::for_text_in(language)
             }
         };
         let (status, output) = bridge::translate(text, direction.from.code(), direction.to.code())?;

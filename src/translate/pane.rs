@@ -23,6 +23,8 @@ pub struct Job {
 pub struct Pane {
     output: Output,
     latest: u64,
+    /// The text of the latest request, which the shown result comes from.
+    text: String,
 }
 
 impl Default for Pane {
@@ -30,6 +32,7 @@ impl Default for Pane {
         Self {
             output: Output::Empty,
             latest: 0,
+            text: String::new(),
         }
     }
 }
@@ -46,6 +49,7 @@ impl Pane {
         }
         self.latest += 1;
         self.output = Output::Translating;
+        self.text = text.to_owned();
         Some(Job {
             id: self.latest,
             text: text.to_owned(),
@@ -53,13 +57,15 @@ impl Pane {
         })
     }
 
-    /// Starts again in the other direction from the last result.
-    pub fn swap(&mut self, text: &str) -> Option<Job> {
+    /// Translates the shown result's text again, the other way. Later edits to the input
+    /// aren't used, as the direction was worked out for this text.
+    pub fn swap(&mut self) -> Option<Job> {
         let Output::Done(translation) = &self.output else {
             return None;
         };
         let direction = translation.direction().swapped();
-        self.start(text, Some(direction))
+        let text = self.text.clone();
+        self.start(&text, Some(direction))
     }
 
     /// Shows the result, unless a newer request has started since.

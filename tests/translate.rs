@@ -128,6 +128,20 @@ async fn swap_reruns_the_other_way(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn swap_uses_the_text_of_the_shown_result(cx: &mut TestAppContext) {
+    let session = Session::start(cx).await;
+    session.translate(cx, GERMAN);
+    session.run(cx, |window, cx| {
+        window.input(" Noch mehr.", cx);
+        assert_eq!(input(window), format!("{GERMAN} Noch mehr."));
+        window.click("swap", cx);
+    });
+    cx.run_until_parked();
+    let calls = session.translator.calls.lock().unwrap();
+    assert_eq!(calls.last().unwrap().0, GERMAN);
+}
+
+#[gpui_kit::test]
 async fn copy_puts_the_translation_on_the_clipboard(cx: &mut TestAppContext) {
     let session = Session::start(cx).await;
     session.translate(cx, GERMAN);

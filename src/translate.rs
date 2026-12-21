@@ -4,8 +4,8 @@ pub mod pane;
 use std::sync::Arc;
 
 use gpui_kit::{
-    App, AppContext, ClickEvent, Context, Entity, FocusHandle, Focusable, IntoElement,
-    KeyDownEvent, Keystroke, Render, Role, SharedString, TestSupportExt, Window,
+    App, AppContext, Context, Entity, FocusHandle, Focusable, IntoElement, KeyDownEvent, Keystroke,
+    Render, Role, TestSupportExt, Window,
     component::{
         ActiveTheme, IconName, Sizable, StyledExt,
         button::{Button, ButtonVariants},
@@ -21,6 +21,7 @@ use gpui_kit::{
 use crate::{
     tool::{Tool, ToolView},
     translator::{Translator, apple::AppleTranslator},
+    ui::{field, on_first_click},
 };
 use pane::{Job, Output, Pane};
 
@@ -62,8 +63,7 @@ impl Translate {
     }
 
     fn swap(&mut self, cx: &mut Context<Self>) {
-        let text = self.input.read(cx).value();
-        let job = self.pane.swap(&text);
+        let job = self.pane.swap();
         self.run(job, cx);
     }
 
@@ -223,30 +223,4 @@ impl Render for Translate {
 
 fn toolbar() -> gpui_kit::Div {
     div().flex_none().h(px(32.)).flex().items_center().gap_2()
-}
-
-/// A piece of text that tests and screen readers can find.
-fn field(
-    id: &'static str,
-    text: impl Into<SharedString>,
-) -> impl IntoElement + StatefulInteractiveElement + Styled {
-    let text = text.into();
-    div()
-        .id(id)
-        .role(Role::Label)
-        .aria_label(text.clone())
-        .test_support()
-        .child(text)
-}
-
-/// Ignores the rest of a double-click.
-fn on_first_click(
-    act: fn(&mut Translate, &mut Context<Translate>),
-    cx: &mut Context<Translate>,
-) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
-    cx.listener(move |this, event: &ClickEvent, _, cx| {
-        if event.click_count() == 1 {
-            act(this, cx);
-        }
-    })
 }

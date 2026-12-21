@@ -4,12 +4,9 @@
 //! as the app does.
 use std::{ffi::c_void, sync::mpsc, thread};
 
-use translat_ed::{
-    bridge,
-    translator::{
-        Language, Translator,
-        apple::{AppleTranslator, NotInstalled},
-    },
+use translat_ed::translator::{
+    Language, Translator,
+    apple::{AppleTranslator, NotInstalled, detect},
 };
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -19,14 +16,25 @@ unsafe extern "C" {
 }
 
 fn main() {
-    detects_german();
+    detects_languages();
     translates_a_short_german_sentence();
 }
 
-fn detects_german() {
-    let language = bridge::detect_language("Der Hund schläft unter dem Tisch.").unwrap();
-    assert_eq!(language.as_deref(), Some("de"));
-    println!("detects_german ... ok");
+fn detects_languages() {
+    for (text, expected) in [
+        ("Der Hund schläft unter dem Tisch.", "de"),
+        ("Hund", "de"),
+        ("Brot", "de"),
+        ("Kind", "de"),
+        ("I love my Hund", "en"),
+        ("Bonjour tout le monde", "fr"),
+    ] {
+        let language = detect(text)
+            .unwrap()
+            .map(|language| language.code().to_owned());
+        assert_eq!(language.as_deref(), Some(expected), "{text}");
+    }
+    println!("detects_languages ... ok");
 }
 
 fn translates_a_short_german_sentence() {
