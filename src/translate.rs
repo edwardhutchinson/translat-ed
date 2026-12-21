@@ -78,8 +78,10 @@ impl Translate {
             this.update_in(cx, |this, window, cx| {
                 let job = this.pane.finish_reading(id, result);
                 if let Some(job) = &job {
+                    let end = job.text.len();
                     this.input.update(cx, |input, cx| {
-                        input.set_value(job.text.clone(), window, cx)
+                        input.set_value(job.text.clone(), window, cx);
+                        input.set_selected_range(end..end, cx);
                     });
                 }
                 this.run(job, cx);
@@ -224,7 +226,8 @@ impl Focusable for Translate {
 
 impl Render for Translate {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let translating = matches!(self.pane.output(), Output::Reading | Output::Translating);
+        let reading = self.pane.output() == &Output::Reading;
+        let translating = reading || self.pane.output() == &Output::Translating;
         let this = cx.entity().downgrade();
         let input = div()
             .flex_1()
@@ -246,6 +249,8 @@ impl Render for Translate {
             .child(
                 Textarea::new(&self.input)
                     .aria_label("Text to translate")
+                    // The text read from the image replaces the input, so edits now would be lost.
+                    .readonly(reading)
                     .on_paste(move |item, window, cx| {
                         this.update(cx, |this, cx| this.paste(item, window, cx))
                             .unwrap_or(false)

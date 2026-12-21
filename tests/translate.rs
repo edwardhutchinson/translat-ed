@@ -273,3 +273,20 @@ async fn pasting_text_still_inserts_it(cx: &mut TestAppContext) {
     assert!(session.ocr.calls.lock().unwrap().is_empty());
     assert!(session.directions().is_empty());
 }
+
+#[gpui_kit::test]
+async fn typing_while_an_image_is_read_is_refused(cx: &mut TestAppContext) {
+    let session = Session::start(cx).await;
+    cx.write_to_clipboard(image(GERMAN_IMAGE));
+    session.run(cx, |window, cx| window.press("cmd-v", cx));
+    session.run(cx, |window, cx| {
+        window.input("Hund", cx);
+        assert_eq!(input(window), "");
+    });
+    cx.run_until_parked();
+    session.run(cx, |window, cx| {
+        assert_eq!(input(window), GERMAN);
+        window.input(" Noch.", cx);
+        assert_eq!(input(window), format!("{GERMAN} Noch."));
+    });
+}

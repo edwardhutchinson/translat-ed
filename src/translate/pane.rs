@@ -1,7 +1,10 @@
 //! What the output pane shows, and which request it waits for. No GPUI here.
 use anyhow::Result;
 
-use crate::translator::{Direction, Language, Translation};
+use crate::{
+    ocr::reflow,
+    translator::{Direction, Language, Translation},
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Output {
@@ -66,7 +69,7 @@ impl Pane {
         self.latest
     }
 
-    /// Takes the text read from an image and starts translating it from German to English,
+    /// Takes the text read from an image, reflows it and starts translating it from German to English,
     /// unless a newer request has started since or no text was found.
     pub fn finish_reading(&mut self, id: u64, result: Result<String>) -> Option<Job> {
         if id != self.latest {
@@ -84,7 +87,7 @@ impl Pane {
             }
         };
         let direction = Direction::new(Language::german(), Language::english());
-        self.start(text.trim(), Some(direction))
+        self.start(&reflow(&text), Some(direction))
     }
 
     /// Translates the shown result's text again, the other way. Later edits to the input

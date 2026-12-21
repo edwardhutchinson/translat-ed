@@ -161,3 +161,13 @@ fn a_newer_request_wins_over_reading() {
     pane.finish(typed.id, Ok(translation("cat")));
     assert_eq!(pane.output(), &Output::Done(translation("cat")));
 }
+
+#[test]
+fn read_text_is_reflowed_into_paragraphs() {
+    let mut pane = Pane::default();
+    let id = pane.start_reading();
+    let job = pane
+        .finish_reading(id, Ok("Die Maß-\nnahmen wirken.".to_owned()))
+        .unwrap();
+    assert_eq!(job.text, "Die Maßnahmen wirken.");
+}

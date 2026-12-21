@@ -5,7 +5,7 @@
 use std::{ffi::c_void, sync::mpsc, thread};
 
 use translat_ed::{
-    ocr::{AppleOcr, Ocr},
+    ocr::{AppleOcr, Ocr, reflow},
     translator::{
         Language, Translator,
         apple::{AppleTranslator, NotInstalled, detect},
@@ -22,6 +22,7 @@ fn main() {
     detects_languages();
     translates_a_short_german_sentence();
     reads_german_in_an_image();
+    reads_wrapped_paragraphs_and_english();
     finds_no_text_in_a_blank_image();
 }
 
@@ -33,6 +34,22 @@ fn reads_german_in_an_image() {
         "Der Blorf schläft unter dem Tisch.\nDie Katze trinkt warme Milch."
     );
     println!("reads_german_in_an_image ... ok");
+}
+
+fn reads_wrapped_paragraphs_and_english() {
+    let image = include_bytes!("fixtures/wrapped.png");
+    let text = AppleOcr.read(image).unwrap();
+    assert_eq!(
+        text,
+        "Die neuen Maß-\nnahmen gegen den Blorf\nwirken schon gut.\n\n\
+         Der zweite Absatz ist kurz.\n\nSign in to read more."
+    );
+    assert_eq!(
+        reflow(&text),
+        "Die neuen Maßnahmen gegen den Blorf wirken schon gut.\n\n\
+         Der zweite Absatz ist kurz.\n\nSign in to read more."
+    );
+    println!("reads_wrapped_paragraphs_and_english ... ok");
 }
 
 fn finds_no_text_in_a_blank_image() {

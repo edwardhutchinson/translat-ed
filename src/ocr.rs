@@ -17,3 +17,36 @@ impl Ocr for AppleOcr {
         bridge::read_text(image)
     }
 }
+
+/// Turns the lines read from an image back into paragraphs. Lines within a paragraph join with
+/// a space, and a word split by a line-end hyphen joins up again. Blank lines mark paragraphs.
+pub fn reflow(text: &str) -> String {
+    let mut paragraphs = Vec::new();
+    for block in text.split("\n\n") {
+        let mut paragraph = String::new();
+        for line in block.lines().map(str::trim).filter(|line| !line.is_empty()) {
+            if paragraph.is_empty() {
+                paragraph.push_str(line);
+            } else if split_word(&paragraph) {
+                // A capital after the hyphen means a compound like Ost-West, so the hyphen stays.
+                if line.starts_with(char::is_lowercase) {
+                    paragraph.pop();
+                }
+                paragraph.push_str(line);
+            } else {
+                paragraph.push(' ');
+                paragraph.push_str(line);
+            }
+        }
+        if !paragraph.is_empty() {
+            paragraphs.push(paragraph);
+        }
+    }
+    paragraphs.join("\n\n")
+}
+
+/// Ends with a hyphen straight after a letter, as in "Maß-".
+fn split_word(text: &str) -> bool {
+    let mut chars = text.chars().rev();
+    chars.next() == Some('-') && chars.next().is_some_and(char::is_alphabetic)
+}
