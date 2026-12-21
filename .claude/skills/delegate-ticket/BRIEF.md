@@ -13,6 +13,9 @@ A personal macOS app for learning German, written in Rust. The first tool is Voc
 - `src/words.rs`: loads the word list in rank order (level first, then most common) and applies `data/word-fixes.csv`, our hand-made corrections.
 - `src/deck.rs`: picks the next card in either direction, saves grades, unlocks and retired words. `deck/memory.rs` wraps FSRS, and `deck/store.rs` is the SQLite file `progress.db`.
 - `scripts/fetch_words.py`: downloads the list to the data folder, `translat_ed::data_dir()`.
+- `src/translate.rs`: the Translate tool. `translate/pane.rs` holds the output state, with no GPUI. `src/translator.rs` is the `Translator` trait, and `translator/apple.rs` the Apple provider.
+- `src/bridge.rs` and `swift/`: the Swift bridge to Apple's frameworks. `build.rs` compiles every file in `swift/`. Add new frameworks to its link list.
+- `src/ui.rs`: view helpers both tools share.
 - `tests/`: headless UI tests and screenshots.
 
 The repo is public. Word list data has mixed licences, so it stays out of git, including in test fixtures. Make up sample words.
@@ -27,6 +30,12 @@ The repo is public. Word list data has mixed licences, so it stays out of git, i
 6. Make one commit on the current branch, with `Refs #N` in the message. The captain reviews, pushes and closes.
 
 If the ticket is unclear, take the simplest reading and report it. Stop and report only if you're truly blocked.
+
+## Gotchas
+
+- In this shell `gh` can't find the repo. Pass `--repo edwardhutchinson/translat-ed`.
+- Apple's async APIs wait on the main run loop. Tests that call them need `harness = false`, as in `tests/apple.rs`.
+- Don't leave the user's clipboard changed after driving the real app.
 
 ## GPUI tips
 
