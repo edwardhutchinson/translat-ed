@@ -8,6 +8,7 @@ use chrono::TimeDelta;
 use gpui_kit::{
     ClipboardItem, HeadlessAppContext, Image, ImageFormat, Pixels, Size, Window,
     assets::Assets,
+    base::Root,
     component::{Theme, ThemeMode},
     platform, px, size,
     test::{TestQueryExt, TestWindowExt},
@@ -16,7 +17,9 @@ use support::{
     BLANK_IMAGE, FakeOcr, FakeTranslator, GERMAN, GERMAN_IMAGE, clock, translate_with, vocab, words,
 };
 use translat_ed::{
+    capture::{self, Capture},
     deck::{Deck, Direction::GermanToEnglish, Grade::Good, UNLOCK_GAP},
+    shell::Shell,
     tool::Tool,
     vocab::{open_deck, tool_with},
     words::Word,
@@ -164,6 +167,13 @@ fn main() {
     screenshot("translate-image", tool, DEFAULT, |_| {}, &pasted);
     let blank = [Paste(BLANK_IMAGE), Wait];
     screenshot("translate-no-text", tool, DEFAULT, |_| {}, &blank);
+    screenshot(
+        "translate-no-permission",
+        tool,
+        DEFAULT,
+        |_| {},
+        &[NoPermission],
+    );
 }
 
 /// Something to do in the window before the screenshot.
@@ -173,6 +183,8 @@ enum Step {
     Type(&'static str),
     /// Pastes an image with these bytes.
     Paste(&'static [u8]),
+    /// Delivers a screen capture made without Screen Recording permission.
+    NoPermission,
     /// Lets background work, like a translation, finish.
     Wait,
 }
@@ -238,9 +250,16 @@ fn screenshot(
                 let image = Image::from_bytes(ImageFormat::Png, bytes.to_vec());
                 cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_image(&image)));
             }
-            cx.update_window(window, |_, window, cx| {
+            cx.update_window(window, |root, window, cx| {
                 window.render_frame(cx);
                 match step {
+                    NoPermission => {
+                        let root = root.downcast::<Root>().unwrap();
+                        let shell = root.read(cx).view().clone().downcast::<Shell>().unwrap();
+                        shell.update(cx, |shell, cx| {
+                            capture::show(Capture::NoPermission, shell, window, cx)
+                        })
+                    }
                     Press(key) => window.press(key, cx),
                     Type(text) => window.input(text, cx),
                     Paste(_) => window.press("cmd-v", cx),

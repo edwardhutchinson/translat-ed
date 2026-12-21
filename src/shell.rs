@@ -1,5 +1,5 @@
 use gpui_kit::{
-    Context, IntoElement, Render, Subscription, Window,
+    Context, Entity, IntoElement, Render, Subscription, Window,
     component::{
         ActiveTheme, Theme,
         sidebar::{Sidebar, SidebarCollapsible, SidebarMenu, SidebarMenuItem},
@@ -38,6 +38,21 @@ impl Shell {
         self.selected = ix;
         window.focus(&self.tools[ix].focus, cx);
         cx.notify();
+    }
+
+    /// Selects the first tool whose view is a `V`, and returns its view.
+    pub fn show_tool<V: 'static>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<V>> {
+        let (ix, view) = self
+            .tools
+            .iter()
+            .enumerate()
+            .find_map(|(ix, tool)| Some((ix, tool.view.clone().downcast::<V>().ok()?)))?;
+        self.select(ix, window, cx);
+        Some(view)
     }
 
     pub fn selected_tool(&self) -> &'static str {

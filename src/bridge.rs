@@ -13,6 +13,9 @@ unsafe extern "C" {
         output: *mut *mut c_char,
     ) -> i32;
     fn bridge_read_text(bytes: *const u8, length: usize, output: *mut *mut c_char) -> i32;
+    fn bridge_register_hotkey(key_code: u32, modifiers: u32, callback: extern "C" fn()) -> i32;
+    fn bridge_can_record_screen() -> bool;
+    fn bridge_ask_to_record_screen();
 }
 
 /// How `translate` went. Matches the codes in `swift/Translate.swift`.
@@ -64,6 +67,25 @@ pub fn read_text(image: &[u8]) -> Result<String> {
         0 => Ok(output),
         _ => anyhow::bail!("Couldn't read the image: {output}"),
     }
+}
+
+/// Calls `callback` on the main thread whenever the key is pressed, in any app. Takes a Carbon
+/// virtual key code and modifier mask. Call on the main thread.
+pub fn register_hotkey(key_code: u32, modifiers: u32, callback: extern "C" fn()) -> Result<()> {
+    match unsafe { bridge_register_hotkey(key_code, modifiers, callback) } {
+        0 => Ok(()),
+        status => anyhow::bail!("Couldn't register the hotkey (Carbon error {status})"),
+    }
+}
+
+/// Whether the app has Screen Recording permission.
+pub fn can_record_screen() -> bool {
+    unsafe { bridge_can_record_screen() }
+}
+
+/// Asks the user for Screen Recording permission. macOS only asks once.
+pub fn ask_to_record_screen() {
+    unsafe { bridge_ask_to_record_screen() }
 }
 
 fn c_string(text: &str) -> Result<CString> {

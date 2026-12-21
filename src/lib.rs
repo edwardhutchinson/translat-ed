@@ -1,4 +1,5 @@
 pub mod bridge;
+pub mod capture;
 pub mod deck;
 pub mod ocr;
 pub mod shell;

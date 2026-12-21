@@ -7521,6 +7521,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "csv",
+ "futures",
  "gpui-kit",
  "rs-fsrs",
  "rusqlite",

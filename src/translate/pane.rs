@@ -90,6 +90,12 @@ impl Pane {
         self.start(&reflow(&text), Some(direction))
     }
 
+    /// Shows an error, and drops the result of any request still running.
+    pub fn fail(&mut self, message: &str) {
+        self.latest += 1;
+        self.output = Output::Failed(message.to_owned());
+    }
+
     /// Translates the shown result's text again, the other way. Later edits to the input
     /// aren't used, as the direction was worked out for this text.
     pub fn swap(&mut self) -> Option<Job> {

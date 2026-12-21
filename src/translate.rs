@@ -91,6 +91,12 @@ impl Translate {
         .detach();
     }
 
+    /// Shows an error in the output pane, in place of any translation on its way.
+    pub fn show_error(&mut self, message: &str, cx: &mut Context<Self>) {
+        self.pane.fail(message);
+        cx.notify();
+    }
+
     /// Takes the paste when the clipboard holds an image and no text.
     fn paste(&mut self, item: &ClipboardItem, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if item.text().is_some() {

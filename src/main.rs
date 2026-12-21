@@ -1,5 +1,5 @@
-use gpui_kit::{Menu, MenuItem, TaskExt};
-use translat_ed::{Quit, tool};
+use gpui_kit::{Menu, MenuItem};
+use translat_ed::{Quit, capture, tool};
 
 fn main() {
     gpui_kit::application()
@@ -15,7 +15,18 @@ fn main() {
                 }
             })
             .detach();
-            translat_ed::open_window(tool::all(), cx).detach_and_log_err(cx);
+            let opening = translat_ed::open_window(tool::all(), cx);
+            cx.spawn(async move |cx| {
+                let listening = async {
+                    let (window, shell) = opening.await?;
+                    capture::listen(window, shell.downgrade(), cx).await
+                };
+                // GPUI's log has no output here, and the app works without the hotkey.
+                if let Err(error) = listening.await {
+                    eprintln!("Screen capture is off: {error:#}");
+                }
+            })
+            .detach();
             cx.activate(true);
         });
 }
