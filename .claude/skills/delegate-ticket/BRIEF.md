@@ -16,6 +16,7 @@ A personal macOS app for learning German, written in Rust. The first tool is Voc
 - `src/translate.rs`: the Translate tool. `translate/pane.rs` holds the output state, with no GPUI. `src/translator.rs` is the `Translator` trait, and `translator/apple.rs` the Apple provider.
 - `src/bridge.rs` and `swift/`: the Swift bridge to Apple's frameworks. `build.rs` compiles every file in `swift/`. Add new frameworks to its link list.
 - `src/ocr.rs`: the `Ocr` trait, Apple Vision, and `reflow` for wrapped lines. `Translate::translate_image` runs the screenshot flow from image bytes.
+- `src/capture.rs` and `swift/ScreenCapture.swift`: the ⌃⌥⌘T Carbon hotkey and `screencapture -i`. `Shell::show_tool::<V>()` selects a tool by view type.
 - `src/ui.rs`: view helpers both tools share.
 - `tests/`: headless UI tests and screenshots.
 
@@ -38,10 +39,14 @@ If the ticket is unclear, take the simplest reading and report it. Stop and repo
 - Apple's async APIs wait on the main run loop. Tests that call them need `harness = false`, as in `tests/apple.rs`.
 - Don't leave the user's clipboard changed after driving the real app.
 
+- This terminal has no Screen Recording or Accessibility permission, so real screen capture and keys sent to other apps can't be checked here. Give Ed steps instead.
+
 ## GPUI tips
 
 - Import everything from `gpui_kit`, which re-exports GPUI. Components are in `gpui_kit::component`.
 - GPUI is newer than your training data. Read its source in `~/.cargo/registry/src/*/`: `gpui-0.3.0`, `gpui-component-1.0.0`, `gpui-kit-1.0.0`. `gpui-kit-1.0.0/TESTING.md` covers UI tests, and `src/driver/command.rs` lists the driver commands.
+- GPUI has no logger here, so `detach_and_log_err` errors vanish. Print to stderr if you need them.
+- The window's root view is `gpui_kit::component::Root`, not `Shell`.
 - Some methods need a trait in scope. `detach_and_log_err` needs `gpui_kit::TaskExt`.
 - The shell passes key presses to the open tool through `ToolView::on_key`, even while the sidebar has focus.
 - Ignore held keys (`is_held`) and clicks after the first in a double-click, or one press can act on two cards.
