@@ -6,13 +6,15 @@ use std::{cell::Cell, path::Path, rc::Rc, sync::Arc};
 use chrono::TimeDelta;
 
 use gpui_kit::{
-    HeadlessAppContext, Pixels, Size, Window,
+    ClipboardItem, HeadlessAppContext, Image, ImageFormat, Pixels, Size, Window,
     assets::Assets,
     component::{Theme, ThemeMode},
     platform, px, size,
     test::{TestQueryExt, TestWindowExt},
 };
-use support::{FakeTranslator, GERMAN, clock, translate, vocab, words};
+use support::{
+    BLANK_IMAGE, FakeOcr, FakeTranslator, GERMAN, GERMAN_IMAGE, clock, translate_with, vocab, words,
+};
 use translat_ed::{
     deck::{Deck, Direction::GermanToEnglish, Grade::Good, UNLOCK_GAP},
     tool::Tool,
@@ -135,7 +137,8 @@ fn main() {
     screenshot("no-word-list", tool, SMALLEST, |_| {}, &[]);
 
     let translator = Arc::new(FakeTranslator::default());
-    let tool = |_: &Path| translate(&translator);
+    let ocr = Arc::new(FakeOcr::default());
+    let tool = |_: &Path| translate_with(&translator, &ocr);
     let translating = [Type(GERMAN), Press("cmd-enter")];
     let translated = [Type(GERMAN), Press("cmd-enter"), Wait];
     screenshot("translate-empty", tool, DEFAULT, |_| {}, &[]);
@@ -150,6 +153,17 @@ fn main() {
     );
     let missing_packs = [Type("Fehlt"), Press("cmd-enter"), Wait];
     screenshot("translate-error", tool, DEFAULT, |_| {}, &missing_packs);
+    screenshot(
+        "translate-reading",
+        tool,
+        DEFAULT,
+        |_| {},
+        &[Paste(GERMAN_IMAGE)],
+    );
+    let pasted = [Paste(GERMAN_IMAGE), Wait];
+    screenshot("translate-image", tool, DEFAULT, |_| {}, &pasted);
+    let blank = [Paste(BLANK_IMAGE), Wait];
+    screenshot("translate-no-text", tool, DEFAULT, |_| {}, &blank);
 }
 
 /// Something to do in the window before the screenshot.
@@ -157,6 +171,8 @@ fn main() {
 enum Step {
     Press(&'static str),
     Type(&'static str),
+    /// Pastes an image with these bytes.
+    Paste(&'static [u8]),
     /// Lets background work, like a translation, finish.
     Wait,
 }
@@ -218,11 +234,16 @@ fn screenshot(
                 cx.run_until_parked();
                 continue;
             }
+            if let Paste(bytes) = step {
+                let image = Image::from_bytes(ImageFormat::Png, bytes.to_vec());
+                cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_image(&image)));
+            }
             cx.update_window(window, |_, window, cx| {
                 window.render_frame(cx);
                 match step {
                     Press(key) => window.press(key, cx),
                     Type(text) => window.input(text, cx),
+                    Paste(_) => window.press("cmd-v", cx),
                     Wait => {}
                 }
             })

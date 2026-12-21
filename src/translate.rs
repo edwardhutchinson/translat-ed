@@ -1,11 +1,11 @@
-//! Paste German or English, get the other language back.
+//! Paste German or English, or a screenshot of German, and get the other language back.
 pub mod pane;
 
 use std::sync::Arc;
 
 use gpui_kit::{
-    App, AppContext, Context, Entity, FocusHandle, Focusable, IntoElement, KeyDownEvent, Keystroke,
-    Render, Role, TestSupportExt, Window,
+    App, AppContext, ClipboardEntry, ClipboardItem, Context, Entity, FocusHandle, Focusable,
+    IntoElement, KeyDownEvent, Keystroke, Render, Role, TestSupportExt, Window,
     component::{
         ActiveTheme, IconName, Sizable, StyledExt,
         button::{Button, ButtonVariants},
@@ -19,6 +19,7 @@ use gpui_kit::{
 };
 
 use crate::{
+    ocr::{AppleOcr, Ocr},
     tool::{Tool, ToolView},
     translator::{Translator, apple::AppleTranslator},
     ui::{field, on_first_click},
@@ -28,32 +29,79 @@ use pane::{Job, Output, Pane};
 const SHORTCUT: &str = "cmd-enter";
 
 pub fn tool() -> Tool {
-    tool_with(Arc::new(AppleTranslator))
+    tool_with(Arc::new(AppleTranslator), Arc::new(AppleOcr))
 }
 
-/// The Translate tool with a translator from elsewhere.
-pub fn tool_with(translator: Arc<dyn Translator>) -> Tool {
+/// The Translate tool with providers from elsewhere.
+pub fn tool_with(translator: Arc<dyn Translator>, ocr: Arc<dyn Ocr>) -> Tool {
     Tool::new("Translate", IconName::Globe, move |window, cx| {
-        let translator = translator.clone();
-        cx.new(|cx| Translate::new(translator, window, cx))
+        let (translator, ocr) = (translator.clone(), ocr.clone());
+        cx.new(|cx| Translate::new(translator, ocr, window, cx))
     })
 }
 
-struct Translate {
+pub struct Translate {
     translator: Arc<dyn Translator>,
+    ocr: Arc<dyn Ocr>,
     input: Entity<TextareaState>,
     pane: Pane,
 }
 
 impl Translate {
-    fn new(translator: Arc<dyn Translator>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input =
-            cx.new(|cx| TextareaState::new(window, cx).placeholder("Paste German or English text"));
+    fn new(
+        translator: Arc<dyn Translator>,
+        ocr: Arc<dyn Ocr>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("Paste German or English text, or a screenshot")
+        });
         Self {
             translator,
+            ocr,
             input,
             pane: Pane::default(),
         }
+    }
+
+    /// Reads the German in an image (PNG, JPEG, TIFF and the like), puts it in the input and
+    /// translates it to English.
+    pub fn translate_image(&mut self, image: Vec<u8>, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.pane.start_reading();
+        cx.notify();
+        let ocr = self.ocr.clone();
+        let work = cx.background_spawn(async move { ocr.read(&image) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = work.await;
+            this.update_in(cx, |this, window, cx| {
+                let job = this.pane.finish_reading(id, result);
+                if let Some(job) = &job {
+                    this.input.update(cx, |input, cx| {
+                        input.set_value(job.text.clone(), window, cx)
+                    });
+                }
+                this.run(job, cx);
+                cx.notify();
+            })
+        })
+        .detach();
+    }
+
+    /// Takes the paste when the clipboard holds an image and no text.
+    fn paste(&mut self, item: &ClipboardItem, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if item.text().is_some() {
+            return false;
+        }
+        let Some(image) = item.entries().iter().find_map(|entry| match entry {
+            ClipboardEntry::Image(image) => Some(image.bytes().to_vec()),
+            _ => None,
+        }) else {
+            return false;
+        };
+        self.translate_image(image, window, cx);
+        true
     }
 
     fn translate(&mut self, cx: &mut Context<Self>) {
@@ -93,6 +141,9 @@ impl Translate {
         let muted = cx.theme().muted_foreground;
         let body = match self.pane.output() {
             Output::Empty => field("output-empty", "The translation shows here.")
+                .text_color(muted)
+                .into_any_element(),
+            Output::Reading => field("reading", "Reading text…")
                 .text_color(muted)
                 .into_any_element(),
             Output::Translating => field("translating", "Translating…")
@@ -173,7 +224,8 @@ impl Focusable for Translate {
 
 impl Render for Translate {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let translating = self.pane.output() == &Output::Translating;
+        let translating = matches!(self.pane.output(), Output::Reading | Output::Translating);
+        let this = cx.entity().downgrade();
         let input = div()
             .flex_1()
             .min_w_0()
@@ -194,6 +246,10 @@ impl Render for Translate {
             .child(
                 Textarea::new(&self.input)
                     .aria_label("Text to translate")
+                    .on_paste(move |item, window, cx| {
+                        this.update(cx, |this, cx| this.paste(item, window, cx))
+                            .unwrap_or(false)
+                    })
                     .flex_1()
                     .min_h_0()
                     .h_full(),

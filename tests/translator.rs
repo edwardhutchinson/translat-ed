@@ -119,3 +119,45 @@ fn clear_other_languages_keep_their_language() {
 fn no_guesses_means_unknown() {
     assert_eq!(pick(&[], &[]), None);
 }
+
+#[test]
+fn read_text_translates_german_to_english() {
+    let mut pane = Pane::default();
+    let id = pane.start_reading();
+    assert_eq!(pane.output(), &Output::Reading);
+    let job = pane
+        .finish_reading(id, Ok("Der Hund.\n".to_owned()))
+        .unwrap();
+    assert_eq!(job.text, "Der Hund.");
+    assert_eq!(job.direction, Some(de_en()));
+    assert_eq!(pane.output(), &Output::Translating);
+}
+
+#[test]
+fn an_image_with_no_text_says_so() {
+    let mut pane = Pane::default();
+    let id = pane.start_reading();
+    assert_eq!(pane.finish_reading(id, Ok(" \n".to_owned())), None);
+    assert_eq!(
+        pane.output(),
+        &Output::Failed("No text found in the image.".to_owned())
+    );
+}
+
+#[test]
+fn reading_errors_show_inline() {
+    let mut pane = Pane::default();
+    let id = pane.start_reading();
+    assert_eq!(pane.finish_reading(id, Err(anyhow!("bad image"))), None);
+    assert_eq!(pane.output(), &Output::Failed("bad image".to_owned()));
+}
+
+#[test]
+fn a_newer_request_wins_over_reading() {
+    let mut pane = Pane::default();
+    let id = pane.start_reading();
+    let typed = pane.start("Katze", None).unwrap();
+    assert_eq!(pane.finish_reading(id, Ok("Hund".to_owned())), None);
+    pane.finish(typed.id, Ok(translation("cat")));
+    assert_eq!(pane.output(), &Output::Done(translation("cat")));
+}

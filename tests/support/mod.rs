@@ -1,10 +1,12 @@
-//! Made-up words, a Vocab tool that keeps its progress in a given folder, and a fake translator.
+//! Made-up words, a Vocab tool that keeps its progress in a given folder, and fake translator
+//! and OCR providers.
 #![allow(dead_code)]
 use std::{cell::Cell, path::Path, rc::Rc};
 
 use chrono::{DateTime, Utc};
 use translat_ed::{
     deck::Deck,
+    ocr::Ocr,
     tool::Tool,
     translator::{Direction, Language, Translation, Translator, apple::NotInstalled},
     vocab,
@@ -77,6 +79,33 @@ impl Translator for FakeTranslator {
     }
 }
 
+/// Image bytes the fake OCR knows. Any other bytes fail to read.
+pub const GERMAN_IMAGE: &[u8] = b"german image";
+pub const BLANK_IMAGE: &[u8] = b"blank image";
+
+#[derive(Default)]
+pub struct FakeOcr {
+    pub calls: std::sync::Mutex<Vec<Vec<u8>>>,
+}
+
+impl Ocr for FakeOcr {
+    fn read(&self, image: &[u8]) -> anyhow::Result<String> {
+        self.calls.lock().unwrap().push(image.to_owned());
+        match image {
+            GERMAN_IMAGE => Ok(GERMAN.to_owned()),
+            BLANK_IMAGE => Ok(String::new()),
+            _ => anyhow::bail!("Not an image"),
+        }
+    }
+}
+
 pub fn translate(translator: &std::sync::Arc<FakeTranslator>) -> Tool {
-    translat_ed::translate::tool_with(translator.clone())
+    translate_with(translator, &Default::default())
+}
+
+pub fn translate_with(
+    translator: &std::sync::Arc<FakeTranslator>,
+    ocr: &std::sync::Arc<FakeOcr>,
+) -> Tool {
+    translat_ed::translate::tool_with(translator.clone(), ocr.clone())
 }

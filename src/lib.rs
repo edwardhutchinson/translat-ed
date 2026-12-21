@@ -1,5 +1,6 @@
 pub mod bridge;
 pub mod deck;
+pub mod ocr;
 pub mod shell;
 pub mod tool;
 pub mod translate;

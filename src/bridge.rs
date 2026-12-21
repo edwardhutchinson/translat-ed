@@ -12,6 +12,7 @@ unsafe extern "C" {
         to: *const c_char,
         output: *mut *mut c_char,
     ) -> i32;
+    fn bridge_read_text(bytes: *const u8, length: usize, output: *mut *mut c_char) -> i32;
 }
 
 /// How `translate` went. Matches the codes in `swift/Translate.swift`.
@@ -52,6 +53,17 @@ pub fn translate(text: &str, from: &str, to: &str) -> Result<(TranslateStatus, S
         _ => TranslateStatus::Failed,
     };
     Ok((status, output))
+}
+
+/// German text in an image, one line per line found. Takes PNG, JPEG, TIFF and the like.
+pub fn read_text(image: &[u8]) -> Result<String> {
+    let mut output = std::ptr::null_mut();
+    let status = unsafe { bridge_read_text(image.as_ptr(), image.len(), &mut output) };
+    let output = unsafe { take(output) }.unwrap_or_default();
+    match status {
+        0 => Ok(output),
+        _ => anyhow::bail!("Couldn't read the image: {output}"),
+    }
 }
 
 fn c_string(text: &str) -> Result<CString> {

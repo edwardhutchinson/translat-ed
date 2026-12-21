@@ -1,11 +1,13 @@
 //! What the output pane shows, and which request it waits for. No GPUI here.
 use anyhow::Result;
 
-use crate::translator::{Direction, Translation};
+use crate::translator::{Direction, Language, Translation};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Output {
     Empty,
+    /// Reading the text in an image.
+    Reading,
     Translating,
     Done(Translation),
     Failed(String),
@@ -55,6 +57,34 @@ impl Pane {
             text: text.to_owned(),
             direction,
         })
+    }
+
+    /// Starts reading an image. Returns the request's id for [`Pane::finish_reading`].
+    pub fn start_reading(&mut self) -> u64 {
+        self.latest += 1;
+        self.output = Output::Reading;
+        self.latest
+    }
+
+    /// Takes the text read from an image and starts translating it from German to English,
+    /// unless a newer request has started since or no text was found.
+    pub fn finish_reading(&mut self, id: u64, result: Result<String>) -> Option<Job> {
+        if id != self.latest {
+            return None;
+        }
+        let text = match result {
+            Ok(text) if text.trim().is_empty() => {
+                self.output = Output::Failed("No text found in the image.".into());
+                return None;
+            }
+            Ok(text) => text,
+            Err(error) => {
+                self.output = Output::Failed(format!("{error:#}"));
+                return None;
+            }
+        };
+        let direction = Direction::new(Language::german(), Language::english());
+        self.start(text.trim(), Some(direction))
     }
 
     /// Translates the shown result's text again, the other way. Later edits to the input

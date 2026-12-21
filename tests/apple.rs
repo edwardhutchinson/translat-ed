@@ -1,12 +1,15 @@
-//! Runs Apple's real translator. Skips when the language packs aren't installed.
+//! Runs Apple's real translator and text reader. Translation skips when the language packs aren't installed.
 //!
 //! Apple's translator waits on the main thread, so this runs there and keeps its run loop going,
 //! as the app does.
 use std::{ffi::c_void, sync::mpsc, thread};
 
-use translat_ed::translator::{
-    Language, Translator,
-    apple::{AppleTranslator, NotInstalled, detect},
+use translat_ed::{
+    ocr::{AppleOcr, Ocr},
+    translator::{
+        Language, Translator,
+        apple::{AppleTranslator, NotInstalled, detect},
+    },
 };
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -18,6 +21,24 @@ unsafe extern "C" {
 fn main() {
     detects_languages();
     translates_a_short_german_sentence();
+    reads_german_in_an_image();
+    finds_no_text_in_a_blank_image();
+}
+
+fn reads_german_in_an_image() {
+    let image = include_bytes!("fixtures/german.png");
+    let text = AppleOcr.read(image).unwrap();
+    assert_eq!(
+        text,
+        "Der Blorf schläft unter dem Tisch.\nDie Katze trinkt warme Milch."
+    );
+    println!("reads_german_in_an_image ... ok");
+}
+
+fn finds_no_text_in_a_blank_image() {
+    let image = include_bytes!("fixtures/blank.png");
+    assert_eq!(AppleOcr.read(image).unwrap(), "");
+    println!("finds_no_text_in_a_blank_image ... ok");
 }
 
 fn detects_languages() {

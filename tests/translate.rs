@@ -3,27 +3,34 @@ mod support;
 use std::sync::Arc;
 
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, TestAppContext, Window,
+    AnyWindowHandle, App, AppContext, ClipboardItem, Image, ImageFormat, TestAppContext, Window,
     test::{TestQueryExt, TestWindowExt},
 };
-use support::{ENGLISH, FakeTranslator, GERMAN};
+use support::{BLANK_IMAGE, ENGLISH, FakeOcr, FakeTranslator, GERMAN, GERMAN_IMAGE};
 use translat_ed::translator::{Direction, Language};
 
 struct Session {
     translator: Arc<FakeTranslator>,
+    ocr: Arc<FakeOcr>,
     window: AnyWindowHandle,
 }
 
 impl Session {
     async fn start(cx: &mut TestAppContext) -> Self {
         let translator = Arc::new(FakeTranslator::default());
+        let ocr = Arc::new(FakeOcr::default());
         cx.update(translat_ed::init);
+        let tool = support::translate_with(&translator, &ocr);
         let window = cx
-            .update(|cx| translat_ed::open_window(vec![support::translate(&translator)], cx))
+            .update(|cx| translat_ed::open_window(vec![tool], cx))
             .await
             .unwrap()
             .0;
-        Self { translator, window }
+        Self {
+            translator,
+            ocr,
+            window,
+        }
     }
 
     fn run<T>(&self, cx: &mut TestAppContext, test: impl FnOnce(&mut Window, &mut App) -> T) -> T {
@@ -40,6 +47,13 @@ impl Session {
             window.input(text, cx);
             window.press("cmd-enter", cx);
         });
+        cx.run_until_parked();
+    }
+
+    /// Puts the item on the clipboard, presses ⌘V and lets the work finish.
+    fn paste(&self, cx: &mut TestAppContext, item: ClipboardItem) {
+        cx.write_to_clipboard(item);
+        self.run(cx, |window, cx| window.press("cmd-v", cx));
         cx.run_until_parked();
     }
 
@@ -195,5 +209,67 @@ async fn enter_alone_adds_a_line(cx: &mut TestAppContext) {
         assert_eq!(input(window), "Hund\n");
     });
     cx.run_until_parked();
+    assert!(session.directions().is_empty());
+}
+
+fn image(bytes: &[u8]) -> ClipboardItem {
+    ClipboardItem::new_image(&Image::from_bytes(ImageFormat::Png, bytes.to_vec()))
+}
+
+#[gpui_kit::test]
+async fn pasting_an_image_fills_the_input_and_shows_the_english(cx: &mut TestAppContext) {
+    let session = Session::start(cx).await;
+    session.paste(cx, image(GERMAN_IMAGE));
+    session.run(cx, |window, _| {
+        assert_eq!(input(window), GERMAN);
+        assert_eq!(text(window, "output"), ENGLISH);
+        assert_eq!(text(window, "direction"), "DE → EN");
+    });
+    assert_eq!(*session.ocr.calls.lock().unwrap(), [GERMAN_IMAGE]);
+    let de_en = Direction::new(Language::german(), Language::english());
+    assert_eq!(session.directions(), [Some(de_en)]);
+}
+
+#[gpui_kit::test]
+async fn reading_an_image_shows_progress(cx: &mut TestAppContext) {
+    let session = Session::start(cx).await;
+    cx.write_to_clipboard(image(GERMAN_IMAGE));
+    session.run(cx, |window, cx| {
+        window.press("cmd-v", cx);
+        assert_eq!(text(window, "reading"), "Reading text…");
+    });
+}
+
+#[gpui_kit::test]
+async fn an_image_with_no_text_says_so_and_keeps_the_input(cx: &mut TestAppContext) {
+    let session = Session::start(cx).await;
+    session.run(cx, |window, cx| window.input("Hund", cx));
+    session.paste(cx, image(BLANK_IMAGE));
+    session.run(cx, |window, _| {
+        assert_eq!(text(window, "error"), "No text found in the image.");
+        assert_eq!(input(window), "Hund");
+    });
+    assert!(session.directions().is_empty());
+}
+
+#[gpui_kit::test]
+async fn unreadable_images_show_the_error(cx: &mut TestAppContext) {
+    let session = Session::start(cx).await;
+    session.paste(cx, image(b"junk"));
+    session.run(cx, |window, _| {
+        assert_eq!(text(window, "error"), "Not an image")
+    });
+}
+
+#[gpui_kit::test]
+async fn pasting_text_still_inserts_it(cx: &mut TestAppContext) {
+    let session = Session::start(cx).await;
+    session.run(cx, |window, cx| window.input("Der ", cx));
+    session.paste(cx, ClipboardItem::new_string("Hund".into()));
+    session.run(cx, |window, _| {
+        assert_eq!(input(window), "Der Hund");
+        assert!(window.find("output-empty").visible());
+    });
+    assert!(session.ocr.calls.lock().unwrap().is_empty());
     assert!(session.directions().is_empty());
 }

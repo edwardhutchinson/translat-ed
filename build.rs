@@ -39,7 +39,7 @@ fn main() {
     );
     // The Swift runtime ships with macOS, in the system's shared cache.
     println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
-    for framework in ["Foundation", "NaturalLanguage", "Translation"] {
+    for framework in ["Foundation", "NaturalLanguage", "Translation", "Vision"] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }
 }
